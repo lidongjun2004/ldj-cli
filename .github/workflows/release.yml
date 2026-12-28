@@ -1,0 +1,85 @@
+name: Release Wheel Build
+
+on:
+  push:
+    tags:
+      - 'wechat-cli-v*'
+      - 'mail-cli-v*'
+      - 'bili-cli-v*'
+      - 'zhihu-cli-v*'
+      - 'x-cli-v*'
+      - 'xhs-cli-v*'
+      - 'buaa-cli-v*'
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package to build ('all' or one workspace member)"
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - wechat-cli
+          - mail-cli
+          - bili-cli
+          - zhihu-cli
+          - x-cli
+          - xhs-cli
+          - buaa-cli
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.pick.outputs.packages }}
+    steps:
+      - id: pick
+        shell: bash
+        run: |
+          ALL='["wechat-cli","mail-cli","bili-cli","zhihu-cli","x-cli","xhs-cli","buaa-cli"]'
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.package }}" = "all" ]; then
+              echo "packages=${ALL}" >> "$GITHUB_OUTPUT"
+            else
+              echo "packages=[\"${{ inputs.package }}\"]" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            TAG="${GITHUB_REF_NAME}"
+            PKG="${TAG%-v*}"
+            echo "packages=[\"${PKG}\"]" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJson(needs.resolve.outputs.packages) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Build wheel and sdist (${{ matrix.package }})
+        run: uv build --package ${{ matrix.package }} --out-dir dist/${{ matrix.package }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.package }}
+          path: dist/${{ matrix.package }}/*
+
+      # Future distribution hook (e.g., private PEP 503 simple index on VPS):
+      # - name: Publish to private simple index
+      #   env:
+      #     INDEX_DEPLOY_HOST: ${{ secrets.INDEX_DEPLOY_HOST }}
+      #     INDEX_DEPLOY_KEY: ${{ secrets.INDEX_DEPLOY_KEY }}
+      #   run: |
+      #     # rsync dist/${{ matrix.package }}/*.whl to simple index directory and rebuild index.html
+      #     echo "Configure secrets and index sync command when ready."

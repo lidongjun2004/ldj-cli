@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Testing & linting
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+
+# Local secrets, credentials & personal data
+.env
+.env.*
+*.pem
+*.key
+*.token
+*.cookie
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.wav
+*.pcm
+*.silk
+*.opus
+*.ics
+*.pptx
+credentials/
+chrome-profile/
+browser-profile/
+config.json
+accounts.json
+cookies.json
+session.json
+credentials.json
+keys.json
+cache.json
+bloggers.json
+write-log.json
+write_rate_limit.json

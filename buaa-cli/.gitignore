@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+dist/
+build/
+.DS_Store
+*.ics
+*.pptx
+.env
+.env.*
+cookies.json
+session.json
+credentials.json

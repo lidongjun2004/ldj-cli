@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.filter.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        shell: bash
+        run: |
+          ALL_PKGS=("wechat-cli" "mail-cli" "bili-cli" "zhihu-cli" "x-cli" "xhs-cli" "buaa-cli")
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            CHANGED=("${ALL_PKGS[@]}")
+          else
+            if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+              BASE="${{ github.event.pull_request.base.sha }}"
+              HEAD="${{ github.event.pull_request.head.sha }}"
+            else
+              BASE="${{ github.event.before }}"
+              HEAD="${{ github.sha }}"
+            fi
+
+            if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+              CHANGED=("${ALL_PKGS[@]}")
+            else
+              FILES=$(git diff --name-only "$BASE" "$HEAD")
+              RUN_ALL=false
+              while IFS= read -r f; do
+                case "$f" in
+                  pyproject.toml|uv.lock|.github/workflows/ci.yml)
+                    RUN_ALL=true
+                    ;;
+                esac
+              done <<< "$FILES"
+
+              if [ "$RUN_ALL" = true ]; then
+                CHANGED=("${ALL_PKGS[@]}")
+              else
+                CHANGED=()
+                for pkg in "${ALL_PKGS[@]}"; do
+                  if printf '%s\n' "$FILES" | grep -q "^${pkg}/"; then
+                    CHANGED+=("$pkg")
+                  fi
+                done
+              fi
+            fi
+          fi
+
+          if [ "${#CHANGED[@]}" -eq 0 ]; then
+            echo "packages=[]" >> "$GITHUB_OUTPUT"
+          else
+            JSON=$(printf '"%s",' "${CHANGED[@]}")
+            echo "packages=[${JSON%,}]" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    needs: detect
+    if: ${{ needs.detect.outputs.packages != '[]' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJson(needs.detect.outputs.packages) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync workspace package (${{ matrix.package }})
+        run: uv sync --package ${{ matrix.package }} --dev
+
+      - name: Ruff check (${{ matrix.package }})
+        working-directory: ${{ matrix.package }}
+        run: uv run ruff check .
+
+      - name: Pytest (${{ matrix.package }})
+        working-directory: ${{ matrix.package }}
+        run: uv run pytest

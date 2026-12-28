@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "buaa-cli"
+version = "0.1.0"
+description = "Full-featured personal CLI for Beihang University (BUAA) campus systems with dual-mode auth, Direct/WebVPN routing, and guarded read/write workflows."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+  { name = "lidongjun2004", email = "litongjun20040927@outlook.com" },
+]
+keywords = ["buaa", "beihang", "cli", "campus", "webvpn", "spoc", "json"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Education",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Utilities",
+]
+dependencies = [
+  "truststore>=0.10.0",
+  "cryptography>=43.0.0",
+]
+
+[project.optional-dependencies]
+ppt = [
+  "Pillow>=10.4.0",
+  "python-pptx>=1.0.0",
+]
+
+[project.scripts]
+buaa-cli = "buaa_cli.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3.0",
+  "ruff>=0.8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/buaa_cli"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]

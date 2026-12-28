@@ -1,0 +1,30 @@
+[project]
+name = "ldj-cli"
+version = "0.1.0"
+description = "Personal CLI monorepo managed as a uv workspace."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+  { name = "lidongjun2004", email = "litongjun20040927@outlook.com" },
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3.0",
+  "ruff>=0.8.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+  "wechat-cli",
+  "mail-cli",
+  "bili-cli",
+  "zhihu-cli",
+  "x-cli",
+  "xhs-cli",
+  "buaa-cli",
+]
