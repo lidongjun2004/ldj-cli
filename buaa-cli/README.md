@@ -72,7 +72,7 @@ buaa-cli boya enroll 12345 --yes
 | 门户指标 | `portal metrics` | 只读 | 是 | `live-verified`（身份 + 5 项余额/计数） |
 | 课表/考场/成绩/培养方案/空教室 | `schedule`（含 `--export-ics`）、`exams`、`grades`、`program`、`rooms` | 只读 | 是 | 本科 `byxt` 与空教室 `live-verified`；`--graduate` `protocol-aligned-pending-auth-test` |
 | 选课 | `xk list / search / select / drop` | 读写（护栏） | 是 | 非选课轮次提示 `live-verified`；选/退写操作 `protocol-aligned-pending-auth-test` |
-| 评教 | `eval status / list / submit` | 读写（护栏） | 是 | 只读查询 `live-verified`（含教师工号/姓名）；`submit` `protocol-aligned-pending-auth-test` |
+| 评教 | `eval status / list / submit` | 读写（护栏） | 是 | `live-verified`（含教师工号/姓名与实机提交） |
 | 智学北航 SPOC | `spoc courses / homework / materials / download / submit` | 读写（护栏） | 是 | 只读查询 `live-verified`；`submit` `protocol-aligned-pending-auth-test` |
 | 希冀作业 | `judge courses / homework` | 只读 | 否（自动 WebVPN） | `live-verified` |
 | 课堂录播与 PPT | `classroom search / detail / stream / transcript / ppt` | 只读 + 本地导出 | 是 | `search` `live-verified`；导出链路离线单测覆盖 |
