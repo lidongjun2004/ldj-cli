@@ -30,30 +30,43 @@ DEDUP_WINDOW_SECONDS = 180
 SELF_TRANSFER_PAIR_WINDOW_SECONDS = 1800  # 30 minutes for cross-card same-amount self-transfer pairing
 REFUND_LOOKBACK_SECONDS = 30 * 86400  # 30 days lookback to pair refunds with original expenses
 
-# Built-in taxonomy (clear, exhaustive, human-readable)
-EXPENSE_CATEGORIES: tuple[str, ...] = (
-    "餐饮",
-    "交通出行",
-    "购物日用",
-    "学习与资料",
-    "数码与订阅",
-    "旅行住宿",
-    "文娱休闲",
-    "生活缴费",
-    "医疗健康",
-    "人情礼金",
+# Built-in v2-final taxonomy (12 active expense + 2 system fallback; 6 formal income + fallback)
+# Note: 保险 and 校园卡 are intentionally excluded from active expense categories;
+# small bank interest (结息/利息) and minor repayments are excluded from formal income.
+ACTIVE_EXPENSE_CATEGORIES: tuple[str, ...] = (
+    "饮食",
+    "交通",
+    "酒店",
+    "旅行",
+    "休闲",
+    "运动",
+    "礼物",
+    "订阅",
+    "医疗",
+    "办公学习",
+    "服饰",
+    "日用",
+)
+
+SYSTEM_FALLBACK_EXPENSE_CATEGORIES: tuple[str, ...] = (
     "支付宝快捷/未细分银行扣款",
     "其他支出",
 )
 
-INCOME_CATEGORIES: tuple[str, ...] = (
-    "工资薪酬",
-    "兼职劳务",
-    "报销与退税",
-    "转账与红包收入",
-    "理财与利息",
-    "其他收入",
+EXPENSE_CATEGORIES: tuple[str, ...] = (
+    ACTIVE_EXPENSE_CATEGORIES + SYSTEM_FALLBACK_EXPENSE_CATEGORIES
 )
+
+ACTIVE_INCOME_CATEGORIES: tuple[str, ...] = (
+    "生活费",
+    "礼金",
+    "家教",
+    "报销",
+    "工资",
+    "奖助学金",
+)
+
+INCOME_CATEGORIES: tuple[str, ...] = ACTIVE_INCOME_CATEGORIES + ("其他收入",)
 
 TRANSFER_CATEGORIES: tuple[str, ...] = (
     "零钱提现/充值",
@@ -181,9 +194,10 @@ _PAY_NON_TX_TITLE_PATTERNS: tuple[str, ...] = (
 )
 
 _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    # Specific sub-domain matches run before generic platform catch-alls (e.g. 美团买药/单车/酒店/闪购 before 美团)
+    # Specific sub-domain matches run before generic platform catch-alls
+    # (e.g. 美团买药/单车/外卖 before 美团; 交通/酒店 before 携程/飞猪; 洗衣/洗鞋 before 服饰).
     (
-        "医疗健康",
+        "医疗",
         (
             "就医支付凭证",
             "美团买药",
@@ -199,6 +213,7 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "医保",
             "挂号",
             "门诊",
+            "输液",
             "体检",
             "口腔",
             "牙科",
@@ -208,13 +223,14 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "医疗",
             "卫生院",
             "疫苗",
+            "口罩",
             "pharmacy",
             "clinic",
             "hospital",
         ),
     ),
     (
-        "交通出行",
+        "交通",
         (
             "滴滴",
             "高德打车",
@@ -243,6 +259,8 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "铁路",
             "高铁",
             "火车票",
+            "火车",
+            "动车",
             "航空",
             "机票",
             "国航",
@@ -257,6 +275,7 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "airline",
             "airways",
             "机场",
+            "校车",
             "哈啰",
             "青桔",
             "共享单车",
@@ -266,6 +285,7 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "特来电",
             "星星充电",
             "电瓶车充电",
+            "修车",
             "加油",
             "中石化",
             "中石油",
@@ -280,16 +300,191 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "数码与订阅",
+        "酒店",
+        (
+            "海友",
+            "金紫源",
+            "丽枫",
+            "全季",
+            "亚朵",
+            "汉庭",
+            "7天",
+            "七天",
+            "速8",
+            "如家",
+            "华住",
+            "锦江",
+            "桔子酒店",
+            "桔子水晶",
+            "维也纳酒店",
+            "万豪",
+            "希尔顿",
+            "洲际",
+            "希岸",
+            "格林豪泰",
+            "白玉兰酒店",
+            "钟点房",
+            "酒店",
+            "宾馆",
+            "旅馆",
+            "民宿",
+            "爱彼迎",
+            "Airbnb",
+            "途家",
+            "hotel",
+            "resort",
+            "hostel",
+            "agoda",
+            "booking.com",
+        ),
+    ),
+    (
+        "旅行",
+        (
+            "迪士尼",
+            "环球影城",
+            "乐园",
+            "景区",
+            "景点",
+            "门票",
+            "签证",
+            "签注",
+            "国际漫游",
+            "境外漫游",
+            "漫游",
+            "外币兑换",
+            "换汇",
+            "港币",
+            "出游",
+            "旅游",
+            "博物馆",
+            "动物园",
+            "海洋馆",
+            "携程",
+            "去哪儿",
+            "同程",
+            "飞猪",
+        ),
+    ),
+    (
+        "运动",
+        (
+            "篮球馆",
+            "台球",
+            "羽毛球",
+            "乒乓球",
+            "网球",
+            "游泳",
+            "健身",
+            "瑜伽",
+            "体育馆",
+            "球馆",
+            "运动场",
+            "迪卡侬",
+            "篮球",
+            "足球",
+        ),
+    ),
+    (
+        "休闲",
+        (
+            "电影",
+            "影城",
+            "影院",
+            "cinema",
+            "multiplex",
+            "猫眼",
+            "淘票票",
+            "大麦",
+            "演唱会",
+            "话剧",
+            "戏剧",
+            "演出",
+            "音乐会",
+            "电玩城",
+            "电玩",
+            "抓娃娃",
+            "桌游",
+            "剧本杀",
+            "密室",
+            "KTV",
+            "Steam",
+            "Nintendo",
+            "PlayStation",
+            "Xbox",
+            "任天堂",
+            "游戏",
+            "漫画",
+            "小说",
+            "泡泡玛特",
+            "POP MART",
+            "盲盒",
+            "乐高",
+            "LEGO",
+            "名创优品",
+            "MINISO",
+            "手办",
+            "潮玩",
+            "谷子",
+            "玩具",
+            "摆件",
+        ),
+    ),
+    (
+        "礼物",
+        (
+            "鲜花",
+            "花店",
+            "花艺",
+            "花束",
+            "礼物",
+            "礼品",
+            "伴手礼",
+            "纪念品",
+            "纪念日",
+            "节日用品",
+            "生日",
+            "亲属卡",
+            "微信红包",
+            "发红包",
+            "随礼",
+            "礼金",
+            "喜糖",
+            "花草",
+        ),
+    ),
+    (
+        "订阅",
         (
             "续费凭证",
             "自动续费",
+            "会员续费",
+            "会员订阅",
+            "网易云音乐",
+            "网易云",
+            "QQ音乐",
+            "Spotify",
+            "哔哩哔哩",
+            "B站",
+            "bilibili",
+            "知乎",
+            "爱奇艺",
+            "腾讯视频",
+            "优酷",
+            "芒果TV",
+            "喜马拉雅",
+            "百度网盘",
+            "夸克网盘",
+            "阿里云盘",
+            "115网盘",
+            "骑行卡",
             "App Store",
             "Apple Store",
             "Apple.com",
             "Apple Music",
             "Apple One",
             "iCloud",
+            "苹果云",
             "OpenAI",
             "ChatGPT",
             "Claude",
@@ -306,21 +501,34 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "Microsoft",
             "Notion",
             "WPS",
-            "百度网盘",
-            "夸克网盘",
-            "阿里云盘",
             "域名",
             "服务器",
             "VPS",
+            "代理",
+            "梯子",
+            "中国移动",
+            "北京移动",
+            "中国联通",
+            "中国电信",
+            "话费",
+            "手机充值",
+            "流量",
+            "宽带",
+            "校园网",
             "软件",
-            "会员订阅",
             "数码",
             "电子",
             "键盘",
             "鼠标",
             "耳机",
+            "充电宝",
+            "怪兽充电",
+            "街电",
+            "来电科技",
+            "小电科技",
             "充电器",
             "数据线",
+            "手机壳",
             "小米之家",
             "华为授权",
             "联想",
@@ -328,46 +536,7 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "旅行住宿",
-        (
-            "携程",
-            "去哪儿",
-            "同程",
-            "飞猪",
-            "爱彼迎",
-            "Airbnb",
-            "途家",
-            "酒店",
-            "hotel",
-            "resort",
-            "hostel",
-            "agoda",
-            "booking.com",
-            "民宿",
-            "宾馆",
-            "旅馆",
-            "亚朵",
-            "全季",
-            "汉庭",
-            "华住",
-            "如家",
-            "锦江",
-            "万豪",
-            "希尔顿",
-            "洲际",
-            "迪士尼",
-            "环球影城",
-            "景区",
-            "门票",
-            "旅游",
-            "签证",
-            "博物馆",
-            "动物园",
-            "海洋馆",
-        ),
-    ),
-    (
-        "学习与资料",
+        "办公学习",
         (
             "书店",
             "图书",
@@ -377,10 +546,13 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "打印",
             "复印",
             "图文",
+            "查重",
+            "自习室",
             "课程",
             "培训",
             "考试",
             "报名费",
+            "比赛费用",
             "四六级",
             "雅思",
             "托福",
@@ -399,158 +571,61 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "文娱休闲",
+        "日用",
         (
-            "电影",
-            "影城",
-            "影院",
-            "cinema",
-            "multiplex",
-            "猫眼",
-            "淘票票",
-            "大麦",
-            "演唱会",
-            "话剧",
-            "音乐会",
-            "QQ音乐",
-            "网易云音乐",
-            "Spotify",
-            "哔哩哔哩",
-            "B站",
-            "bilibili",
-            "爱奇艺",
-            "腾讯视频",
-            "优酷",
-            "芒果TV",
-            "Steam",
-            "Nintendo",
-            "PlayStation",
-            "Xbox",
-            "游戏",
-            "KTV",
-            "桌游",
-            "剧本杀",
-            "密室",
-            "羽毛球",
-            "乒乓球",
-            "篮球",
-            "游泳",
-            "健身",
-            "台球",
-            "网球",
-            "体育馆",
-            "球馆",
-            "盲盒",
-            "泡泡玛特",
-            "漫画",
-            "小说",
-        ),
-    ),
-    (
-        "生活缴费",
-        (
-            "中国移动",
-            "北京移动",
-            "中国联通",
-            "中国电信",
-            "话费",
-            "手机充值",
-            "流量",
-            "宽带",
-            "电费",
-            "水费",
-            "燃气",
-            "暖气",
-            "供暖",
-            "物业",
-            "房租",
-            "租金",
-            "水电",
-            "校园网",
-            "生活缴费",
-            "国家电网",
-            "自来水",
-        ),
-    ),
-    (
-        "购物日用",
-        (
-            "京东",
-            "淘宝",
-            "天猫",
-            "拼多多",
-            "唯品会",
-            "得物",
-            "小红书购物",
-            "抖音电商",
-            "超市",
-            "便利店",
-            "7-11",
-            "7-ELEVEN",
-            "罗森",
-            "全家",
-            "盒马",
-            "山姆",
-            "物美",
-            "超市发",
-            "便利蜂",
-            "好特卖",
-            "奥乐齐",
-            "永辉",
-            "沃尔玛",
-            "大润发",
-            "胖东来",
-            "美团闪购",
-            "美团买菜",
-            "小象超市",
-            "叮咚买菜",
-            "屈臣氏",
-            "万宁",
-            "无印良品",
-            "MUJI",
-            "优衣库",
-            "名创优品",
-            "迪卡侬",
-            "宜家",
-            "IKEA",
-            "闲鱼",
-            "转转",
-            "微信小店",
+            # Laundry / haircut / express delivery run before 服饰 so 洗衣服/洗鞋 never hit 服饰
+            "海乐生活",
+            "洗衣服",
+            "洗衣",
+            "干洗",
+            "洗鞋",
+            "理发",
+            "美发",
+            "剪发",
             "顺丰",
             "菜鸟",
             "快递",
             "丰巢",
-            "海乐生活",
-            "洗衣",
-            "理发",
-            "美发",
-            "充电宝",
-            "怪兽充电",
-            "街电",
-            "来电科技",
-            "小电科技",
-            "日用",
-            "百货",
-            "商贸",
-            "商城",
-            "服饰",
-            "鞋",
-            "服装",
-            "化妆品",
-            "护肤",
-            "美妆",
-            "水果",
-            "生鲜",
-            "鲜丰",
-            "百果园",
-            "supermarket",
         ),
     ),
     (
-        "餐饮",
+        "服饰",
+        (
+            "优衣库",
+            "UNIQLO",
+            "ZARA",
+            "H&M",
+            "耐克",
+            "NIKE",
+            "阿迪达斯",
+            "Adidas",
+            "安踏",
+            "李宁",
+            "施华洛世",
+            "军训服",
+            "服饰",
+            "服装",
+            "男装",
+            "女装",
+            "衣物",
+            "外套",
+            "卫衣",
+            "T恤",
+            "鞋服",
+            "鞋店",
+            "运动鞋",
+            "球鞋",
+            "皮鞋",
+            "箱包",
+            "包袋",
+            "饰品",
+            "首饰",
+        ),
+    ),
+    (
+        "饮食",
         (
             "美团外卖",
-            "美团",
             "大众点评",
             "饿了么",
             "餐饮",
@@ -562,6 +637,11 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "茶楼",
             "餐吧",
             "大排档",
+            "点心",
+            "蔡澜点心",
+            "老成都",
+            "野人先生",
+            "张亮麻辣烫",
             "咖啡",
             "茶饮",
             "奶茶",
@@ -615,8 +695,11 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "甜品",
             "蛋糕",
             "冰淇淋",
+            "gelato",
             "酸奶",
             "饮品",
+            "零食",
+            "饮料",
             "小吃",
             "快餐",
             "美食",
@@ -636,6 +719,21 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "烤鱼",
             "小龙虾",
             "咖啡馆",
+            "便利店",
+            "7-11",
+            "7-ELEVEN",
+            "罗森",
+            "全家",
+            "便利蜂",
+            "好特卖",
+            "盒马",
+            "小象超市",
+            "叮咚买菜",
+            "美团买菜",
+            "水果",
+            "鲜丰",
+            "百果园",
+            "生鲜",
             "restaurant",
             "bakery",
             "cafe",
@@ -647,23 +745,62 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "人情礼金",
+        "日用",
         (
-            "亲属卡",
-            "微信红包",
-            "发红包",
-            "转账",
-            "鲜花",
-            "花店",
-            "礼物",
-            "礼品",
-            "伴手礼",
-            "随礼",
-            "礼金",
-            "喜糖",
-            "公益",
-            "捐赠",
+            "屈臣氏",
+            "万宁",
+            "无印良品",
+            "MUJI",
+            "宜家",
+            "IKEA",
+            "美团闪购",
+            "超市",
+            "山姆",
+            "物美",
+            "超市发",
+            "奥乐齐",
+            "永辉",
+            "沃尔玛",
+            "大润发",
+            "胖东来",
+            "纸巾",
+            "饮水机",
+            "日用",
+            "日化",
+            "百货",
+            "化妆品",
+            "护肤",
+            "美妆",
+            "电费",
+            "水费",
+            "燃气",
+            "暖气",
+            "供暖",
+            "物业",
+            "房租",
+            "租金",
+            "水电",
+            "生活缴费",
+            "国家电网",
+            "自来水",
+            "京东",
+            "淘宝",
+            "天猫",
+            "拼多多",
+            "唯品会",
+            "得物",
+            "小红书购物",
+            "抖音电商",
+            "闲鱼",
+            "转转",
+            "微信小店",
+            "商城",
+            "supermarket",
         ),
+    ),
+    (
+        "饮食",
+        ("美团",),
     ),
 )
 
@@ -724,12 +861,155 @@ _TRANSFER_BUILTIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 
+# Under v2-final, bank quarterly interest / promo rebates / minor interpersonal repayments
+# are excluded from formal income (not counted in totals or 6 income categories).
+_INCOME_EXCLUDE_KEYWORDS: tuple[str, ...] = (
+    "活期结息",
+    "季度结息",
+    "结息",
+    "存款利息",
+    "账户利息",
+    "利息收入",
+    "利息",
+    "立减金",
+    "消费红包",
+    "活动奖励",
+    "红包奖励",
+    "返现",
+    "垫付归还",
+    "还款",
+    "还钱",
+)
+
 _INCOME_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("工资薪酬", ("工资", "薪资", "薪金", "代发", "奖金", "年终奖", "发薪", "薪酬")),
-    ("兼职劳务", ("兼职", "劳务", "课时", "讲课", "家教", "稿费", "咨询费", "助教", "核桃")),
-    ("报销与退税", ("报销", "退税", "补贴", "津贴", "补助", "奖学金", "助学金")),
-    ("理财与利息", ("利息", "结息", "分红", "收益", "返现", "活动奖励", "红包奖励", "立减金")),
-    ("转账与红包收入", ("收款到账", "二维码收款", "个人收款", "群收款", "红包", "转入", "转账")),
+    ("生活费", ("生活费",)),
+    ("礼金", ("压岁钱", "礼金", "红包礼金", "贺礼", "红包")),
+    ("家教", ("家教", "课时", "讲课", "核桃编程", "核桃", "辅导", "授课", "兼职", "劳务", "稿费", "咨询费")),
+    ("报销", ("报销", "退税", "个税退税", "差旅报销", "垫付报销")),
+    ("工资", ("工资", "薪资", "薪金", "代发", "助教", "实习工资", "发薪", "薪酬", "奖金", "年终奖")),
+    ("奖助学金", ("奖学金", "助学金", "国奖", "学业奖学金", "补助", "补贴", "津贴")),
+)
+
+# Built-in auto-tagging rules: canonical tag (stored without leading '#') -> matching keywords.
+# Public generic merchant/scene brands only; personal/private tags live in ~/.config/wechat-cli/ledger_rules.json.
+_AUTO_TAG_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # 饮食
+    ("星巴克", ("星巴克", "starbucks")),
+    ("瑞幸", ("瑞幸", "luckin")),
+    ("库迪", ("库迪",)),
+    ("霸王茶姬", ("霸王茶姬",)),
+    ("喜茶", ("喜茶",)),
+    ("奈雪", ("奈雪",)),
+    ("蜜雪冰城", ("蜜雪冰城",)),
+    ("茶百道", ("茶百道",)),
+    ("古茗", ("古茗",)),
+    ("一点点", ("一点点",)),
+    ("麦当劳", ("麦当劳", "mcdonald")),
+    ("肯德基", ("肯德基", "kfc")),
+    ("汉堡王", ("汉堡王",)),
+    ("必胜客", ("必胜客",)),
+    ("海底捞", ("海底捞",)),
+    ("西贝", ("西贝",)),
+    ("萨莉亚", ("萨莉亚",)),
+    ("吉野家", ("吉野家",)),
+    ("老成都", ("老成都",)),
+    ("野人先生", ("野人先生",)),
+    ("张亮麻辣烫", ("张亮麻辣烫",)),
+    ("蔡澜点心", ("蔡澜点心",)),
+    ("味多美", ("味多美",)),
+    ("好利来", ("好利来",)),
+    ("鲍师傅", ("鲍师傅",)),
+    ("巴黎贝甜", ("巴黎贝甜",)),
+    ("稻香村", ("稻香村",)),
+    ("7-11", ("7-11", "7-eleven")),
+    ("便利蜂", ("便利蜂",)),
+    ("罗森", ("罗森",)),
+    ("全家", ("全家",)),
+    ("便利店", ("便利店",)),
+    ("盒马", ("盒马",)),
+    ("水果", ("水果", "百果园", "鲜丰")),
+    ("外卖", ("美团外卖", "饿了么")),
+    # 交通
+    (
+        "打车",
+        ("滴滴", "高德打车", "美团打车", "花小猪", "曹操出行", "t3出行", "享道出行", "神州专车", "打车", "出租车", "网约车", "uber"),
+    ),
+    ("地铁", ("地铁", "港铁", "mtr", "北京一卡通", "乘车码")),
+    ("公交", ("公交",)),
+    ("美团单车", ("美团单车",)),
+    ("青桔单车", ("青桔",)),
+    ("哈啰单车", ("哈啰",)),
+    ("单车", ("共享单车",)),
+    ("充电", ("叮叮充电", "充电桩", "特来电", "星星充电", "电瓶车充电")),
+    ("火车", ("12306", "铁路", "高铁", "火车票", "火车", "动车")),
+    ("机票", ("机票", "航空", "国航", "东航", "南航", "海航", "春航", "国泰航空", "airline", "airways")),
+    # 酒店
+    ("海友", ("海友",)),
+    ("汉庭", ("汉庭",)),
+    ("全季", ("全季",)),
+    ("亚朵", ("亚朵",)),
+    ("丽枫", ("丽枫",)),
+    ("7天", ("7天", "七天")),
+    ("如家", ("如家",)),
+    ("速8", ("速8",)),
+    ("钟点房", ("钟点房",)),
+    ("民宿", ("民宿", "爱彼迎", "airbnb", "途家")),
+    # 旅行
+    ("迪士尼", ("迪士尼",)),
+    ("环球影城", ("环球影城",)),
+    ("签证", ("签证", "签注")),
+    ("漫游", ("国际漫游", "境外漫游", "漫游")),
+    ("港币", ("港币",)),
+    # 休闲
+    ("电影", ("电影", "影城", "影院", "cinema", "multiplex", "猫眼", "淘票票")),
+    ("泡泡玛特", ("泡泡玛特", "pop mart")),
+    ("盲盒", ("盲盒",)),
+    ("乐高", ("乐高", "lego")),
+    ("名创优品", ("名创优品", "miniso")),
+    ("游戏", ("steam", "nintendo", "playstation", "xbox", "任天堂", "游戏")),
+    ("桌游", ("桌游", "剧本杀", "密室")),
+    ("漫画", ("漫画",)),
+    # 运动
+    ("篮球馆", ("篮球馆",)),
+    ("台球", ("台球",)),
+    ("羽毛球", ("羽毛球",)),
+    ("健身", ("健身",)),
+    ("游泳", ("游泳",)),
+    ("迪卡侬", ("迪卡侬",)),
+    # 礼物
+    ("鲜花", ("鲜花", "花店", "花艺", "花束")),
+    ("红包", ("微信红包", "发红包", "随礼")),
+    ("纪念品", ("纪念品", "伴手礼")),
+    # 订阅
+    ("网易云", ("网易云音乐", "网易云")),
+    ("B站", ("哔哩哔哩", "b站", "bilibili")),
+    ("知乎", ("知乎",)),
+    ("苹果云", ("icloud", "苹果云")),
+    ("话费", ("中国移动", "北京移动", "中国联通", "中国电信", "话费", "手机充值")),
+    ("校园网", ("校园网",)),
+    ("充电宝", ("充电宝", "怪兽充电", "街电", "来电科技", "小电科技")),
+    ("鼠标", ("鼠标",)),
+    ("键盘", ("键盘",)),
+    ("耳机", ("耳机",)),
+    ("充电器", ("充电器",)),
+    ("域名", ("域名", "cloudflare")),
+    # 医疗
+    ("挂号", ("挂号",)),
+    ("疫苗", ("疫苗",)),
+    ("买药", ("美团买药", "叮当快药", "药房", "药店", "大药房", "pharmacy")),
+    ("医院", ("医院", "hospital")),
+    # 办公学习
+    ("打印", ("打印", "复印", "图文")),
+    ("雅思", ("雅思",)),
+    ("查重", ("查重",)),
+    ("教材", ("教材", "书店", "图书", "当当", "bookstore")),
+    # 服饰
+    ("优衣库", ("优衣库", "uniqlo")),
+    # 日用
+    ("洗衣服", ("洗衣服", "洗衣", "海乐生活", "干洗")),
+    ("洗鞋", ("洗鞋",)),
+    ("理发", ("理发", "美发", "剪发")),
+    ("快递", ("顺丰", "菜鸟", "快递", "丰巢")),
 )
 
 _CARD_LAST4_RE = re.compile(
@@ -759,6 +1039,7 @@ class LedgerRules:
     self_cards: tuple[str, ...] = ()
     transfer_keywords: tuple[str, ...] = ()
     merchant_category_overrides: dict[str, Any] = field(default_factory=dict)
+    tag_rules: dict[str, tuple[str, ...]] = field(default_factory=dict)
     income_keywords: dict[str, tuple[str, ...]] = field(default_factory=dict)
     ignore_keywords: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
@@ -819,7 +1100,26 @@ def load_ledger_rules(rules_path: Path | None = None) -> LedgerRules:
             if isinstance(v, str) and v.strip():
                 overrides[ks] = v.strip()
             elif isinstance(v, dict):
-                overrides[ks] = v
+                cleaned_obj: dict[str, Any] = {}
+                if v.get("category") is not None and str(v.get("category")).strip():
+                    cleaned_obj["category"] = str(v["category"]).strip()
+                if v.get("flow_type") is not None and str(v.get("flow_type")).strip():
+                    cleaned_obj["flow_type"] = str(v["flow_type"]).strip()
+                if "tags" in v:
+                    cleaned_obj["tags"] = normalize_tags(v.get("tags"))
+                if cleaned_obj:
+                    overrides[ks] = cleaned_obj
+
+    tag_rules_raw = raw.get("tag_rules")
+    tag_rules: dict[str, tuple[str, ...]] = {}
+    if isinstance(tag_rules_raw, dict):
+        for k, v in tag_rules_raw.items():
+            ks = str(k).strip()
+            if not ks:
+                continue
+            cleaned_tags = tuple(normalize_tags(v))
+            if cleaned_tags:
+                tag_rules[ks] = cleaned_tags
 
     inc_raw = raw.get("income_keywords")
     income_kw: dict[str, tuple[str, ...]] = {}
@@ -846,6 +1146,7 @@ def load_ledger_rules(rules_path: Path | None = None) -> LedgerRules:
         self_cards=_str_tuple("self_cards"),
         transfer_keywords=_str_tuple("transfer_keywords"),
         merchant_category_overrides=overrides,
+        tag_rules=tag_rules,
         income_keywords=income_kw,
         ignore_keywords=_str_tuple("ignore_keywords"),
         warnings=tuple(warnings),
@@ -881,16 +1182,24 @@ def resolve_ledger_time_range(
     since: str | None = None,
     until: str | None = None,
     now: dt.datetime | None = None,
+    date: str | None = None,
 ) -> tuple[int | None, int | None, str]:
     """Resolve flexible ledger period arguments into ``(since_ts, until_ts, label)``.
 
-    Supports ``this-month``, ``last-month``, ``this-year``, ``last-year``,
-    ``YYYY-MM`` (auto-fills month end if ``until`` omitted), ``YYYY``,
-    relative bounds (``30d``/``7d``/``today``/``yesterday``), and ISO dates.
+    Supports ``--date YYYY-MM-DD`` (single-day shortcut), ``this-month``, ``last-month``,
+    ``this-year``, ``last-year``, ``YYYY-MM`` (auto-fills month end if ``until`` omitted),
+    ``YYYY``, relative bounds (``30d``/``7d``/``today``/``yesterday``), and ISO dates.
     """
     ref = now or dt.datetime.now()
+    d_raw = (date or "").strip()
     s_raw = (since or "").strip()
     u_raw = (until or "").strip()
+    if d_raw:
+        if s_raw or u_raw:
+            raise QueryError("--date cannot be combined with --since or --until")
+        s_ts = parse_time_bound(d_raw, is_end=False)
+        u_ts = parse_time_bound(d_raw, is_end=True)
+        return s_ts, u_ts, d_raw
 
     since_ts: int | None = None
     until_ts: int | None = None
@@ -1340,11 +1649,106 @@ def normalize_pay_record(pay_record: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def normalize_tags(raw_tags: Any) -> list[str]:
+    """Normalize tags into a deduplicated, order-preserving list without leading '#'."""
+    if raw_tags is None:
+        return []
+    items: list[Any]
+    if isinstance(raw_tags, str):
+        items = [raw_tags]
+    elif isinstance(raw_tags, list | tuple):
+        items = list(raw_tags)
+    else:
+        return []
+
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in items:
+        t = str(item).strip().lstrip("#").strip()
+        if t and t not in seen:
+            seen.add(t)
+            cleaned.append(t)
+    return cleaned
+
+
+def is_excluded_income_text(text: str) -> str | None:
+    """Return the matched exclusion keyword if an income text is bank interest or minor repayment."""
+    lower = (text or "").lower()
+    for kw in _INCOME_EXCLUDE_KEYWORDS:
+        if kw.lower() in lower:
+            return kw
+    return None
+
+
+def _match_merchant_override(
+    hay_lower: str,
+    rules: LedgerRules,
+) -> tuple[str, Any] | None:
+    for pattern, target in rules.merchant_category_overrides.items():
+        if pattern.lower() in hay_lower:
+            return pattern, target
+    return None
+
+
+def extract_ledger_tags(
+    entry: dict[str, Any],
+    rules: LedgerRules,
+    flow_type: str | None = None,
+    override_target: Any = None,
+) -> list[str]:
+    """Extract normalized tags (without leading '#') for a ledger entry.
+
+    Precedence:
+      1. Explicit ``tags`` in a matched ``merchant_category_overrides`` object entry.
+      2. Optional user ``tag_rules`` in ``ledger_rules.json``.
+      3. Built-in merchant/scene auto-tag rules (skipped for internal ``transfer`` flows).
+    """
+    if isinstance(override_target, dict) and "tags" in override_target:
+        return normalize_tags(override_target.get("tags"))
+
+    active_flow = flow_type or str(entry.get("flow_type") or entry.get("raw_flow") or "expense")
+    merchant = str(entry.get("merchant") or "")
+    desc = str(entry.get("description") or "")
+    title = str(entry.get("title") or "")
+    raw_text = f"{title} {merchant} {desc}"
+    # Strip bank boilerplate so e.g. "Apple Pay" / "招商银行一卡通" never triggers spurious tags
+    clean_lower = re.sub(
+        r"apple\s*pay|招商银行一卡通|招行一卡通|一卡通", " ", raw_text.lower(), flags=re.IGNORECASE
+    )
+
+    found: list[str] = []
+    for pattern, tlist in rules.tag_rules.items():
+        if pattern.lower() in clean_lower:
+            found.extend(tlist)
+
+    if active_flow != "transfer":
+        for tag, keywords in _AUTO_TAG_RULES:
+            if any(kw.lower() in clean_lower for kw in keywords):
+                found.append(tag)
+
+    # Deduplicate and suppress generic fallback tags when a specific brand tag is already present
+    deduped = normalize_tags(found)
+    if "便利店" in deduped and any(b in deduped for b in ("7-11", "便利蜂", "罗森", "全家")):
+        deduped = [t for t in deduped if t != "便利店"]
+    if "单车" in deduped and any(b in deduped for b in ("美团单车", "青桔单车", "哈啰单车")):
+        deduped = [t for t in deduped if t != "单车"]
+    if "医院" in deduped and "挂号" in deduped:
+        pass
+    return deduped
+
+
 def classify_ledger_entry(
     entry: dict[str, Any],
     rules: LedgerRules,
 ) -> tuple[str, str, str] | None:
-    """Classify a raw/merged ledger entry into ``(flow_type, category, reason)`` or None if ignored."""
+    """Classify a raw/merged ledger entry into ``(flow_type, category, reason)`` or None if ignored/excluded.
+
+    Under v2-final:
+      - Bank quarterly interest / minor rewards and small interpersonal repayments
+        on ``raw_flow == "income"`` are excluded (returns ``None``) unless explicitly
+        captured by user ``merchant_category_overrides`` or ``income_keywords``.
+      - ``保险`` and ``校园卡`` are not active expense categories.
+    """
     merchant = str(entry.get("merchant") or "")
     desc = str(entry.get("description") or "")
     title = str(entry.get("title") or "")
@@ -1357,14 +1761,17 @@ def classify_ledger_entry(
         if kw.lower() in hay_lower:
             return None
 
-    # 2. User merchant_category_overrides (can optionally override flow_type too)
-    for pattern, target in rules.merchant_category_overrides.items():
-        if pattern.lower() in hay_lower:
-            if isinstance(target, dict):
-                ov_flow = str(target.get("flow_type") or entry["raw_flow"])
-                ov_cat = str(target.get("category") or "其他支出")
+    # 2. User merchant_category_overrides (supports string "Cat" or {"category": ..., "tags": [...], "flow_type": ...})
+    matched_ov = _match_merchant_override(hay_lower, rules)
+    if matched_ov is not None:
+        pattern, target = matched_ov
+        if isinstance(target, dict):
+            ov_cat = str(target.get("category") or "").strip()
+            ov_flow = str(target.get("flow_type") or entry["raw_flow"])
+            if ov_cat:
                 return ov_flow, ov_cat, f"rule:override:{pattern}"
-            return str(entry["raw_flow"]), str(target), f"rule:merchant_override:{pattern}"
+        elif isinstance(target, str) and target.strip():
+            return str(entry["raw_flow"]), target.strip(), f"rule:merchant_override:{pattern}"
 
     # 3. Internal transfer detection (strictly excluded from income & expense!)
     for kw in rules.transfer_keywords:
@@ -1394,12 +1801,14 @@ def classify_ledger_entry(
     if raw_flow == "refund":
         return "refund", "消费退款", "builtin:refund"
 
-    # 5. Income
+    # 5. Income (6 formal categories + fallback; exclude bank interest / minor repayments under v2-final)
     if raw_flow == "income":
         for cat, kws in rules.income_keywords.items():
             for kw in kws:
                 if kw.lower() in hay_lower:
                     return "income", cat, f"rule:income_keyword:{kw}"
+        if is_excluded_income_text(hay_lower) is not None:
+            return None
         for cat, kws in _INCOME_CATEGORY_RULES:
             for kw in kws:
                 if kw.lower() in hay_lower:
@@ -1535,6 +1944,9 @@ def deduplicate_and_merge(
             target["flow_type"] = "transfer"
             target["category"] = bank_rec["category"]
             target["classification_reason"] = bank_rec["classification_reason"]
+            target["tags"] = []
+        elif not target.get("_tags_locked") and bank_rec.get("tags"):
+            target["tags"] = normalize_tags(list(target.get("tags") or []) + list(bank_rec.get("tags") or []))
         prev_d = target.get("dedup_delta_seconds")
         if prev_d is None or delta < prev_d:
             target["dedup_delta_seconds"] = delta
@@ -1722,6 +2134,7 @@ def pair_cross_card_self_transfers(
                 leg["classification_reason"] = reason
                 leg["transfer_pair_id"] = pair_id
                 leg["transfer_leg"] = role
+                leg["tags"] = []
 
             transfer_pairs.append(
                 {
@@ -1890,6 +2303,7 @@ def _finalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "time": format_timestamp(raw["timestamp"]),
         "flow_type": raw["flow_type"],
         "category": raw["category"],
+        "tags": normalize_tags(raw.get("tags") or []),
         "classification_reason": raw["classification_reason"],
         "amount": round(float(raw["amount"]), 2),
         "amount_cents": int(raw["amount_cents"]),
@@ -1946,6 +2360,46 @@ def collect_ledger_entries(
     sms_entries: list[dict[str, Any]] = []
     bank_accounts_seen: set[str] = set()
     latest_card_balances: dict[str, dict[str, Any]] = {}
+    excluded_income_events: list[int] = []
+    ignored_events: list[int] = []
+
+    def _classify_and_tag(norm: dict[str, Any]) -> bool:
+        classified = classify_ledger_entry(norm, active_rules)
+        if classified is None:
+            hay = " ".join(
+                [
+                    str(norm.get("title") or ""),
+                    str(norm.get("merchant") or ""),
+                    str(norm.get("description") or ""),
+                    " ".join(f"{k} {v}" for k, v in (norm.get("raw_fields") or {}).items()),
+                ]
+            ).lower()
+            is_user_ignored = any(kw.lower() in hay for kw in active_rules.ignore_keywords)
+            if not is_user_ignored and norm.get("raw_flow") == "income" and is_excluded_income_text(hay):
+                excluded_income_events.append(int(norm["timestamp"]))
+            else:
+                ignored_events.append(int(norm["timestamp"]))
+            return False
+        norm["flow_type"], norm["category"], norm["classification_reason"] = classified
+        hay = " ".join(
+            [
+                str(norm.get("title") or ""),
+                str(norm.get("merchant") or ""),
+                str(norm.get("description") or ""),
+                " ".join(f"{k} {v}" for k, v in (norm.get("raw_fields") or {}).items()),
+            ]
+        ).lower()
+        matched_ov = _match_merchant_override(hay, active_rules)
+        ov_target = matched_ov[1] if matched_ov is not None else None
+        norm["tags"] = extract_ledger_tags(
+            norm,
+            active_rules,
+            flow_type=norm["flow_type"],
+            override_target=ov_target,
+        )
+        if isinstance(ov_target, dict) and "tags" in ov_target:
+            norm["_tags_locked"] = True
+        return True
 
     def _record_balance(norm: dict[str, Any]) -> None:
         if norm.get("balance_after") is None:
@@ -1990,10 +2444,8 @@ def collect_ledger_entries(
                 norm = normalize_pay_record(parsed_pay)
                 if not norm:
                     continue
-                classified = classify_ledger_entry(norm, active_rules)
-                if classified is None:
+                if not _classify_and_tag(norm):
                     continue
-                norm["flow_type"], norm["category"], norm["classification_reason"] = classified
                 pay_entries.append(norm)
 
     # 2. Source B: Bank official service account alerts in biz_message_*.db
@@ -2032,12 +2484,10 @@ def collect_ledger_entries(
                     norm = parse_bank_biz_alert(biz_rec)
                     if not norm:
                         continue
-                    classified = classify_ledger_entry(norm, active_rules)
-                    if classified is None:
-                        continue
-                    norm["flow_type"], norm["category"], norm["classification_reason"] = classified
-                    biz_entries.append(norm)
                     _record_balance(norm)
+                    if not _classify_and_tag(norm):
+                        continue
+                    biz_entries.append(norm)
 
     # 3. Source C: macOS Messages bank SMS alerts (~/Library/Messages/chat.db) — auto-detect, graceful degrade
     sms_enabled = (
@@ -2054,14 +2504,12 @@ def collect_ledger_entries(
             until_ts=fetch_until,
         )
         for norm in raw_sms:
-            classified = classify_ledger_entry(norm, active_rules)
-            if classified is None:
+            _record_balance(norm)
+            if not _classify_and_tag(norm):
                 continue
-            norm["flow_type"], norm["category"], norm["classification_reason"] = classified
             sms_entries.append(norm)
             if norm.get("bank_name"):
                 bank_accounts_seen.add(f"{norm['bank_name']}(SMS)")
-            _record_balance(norm)
     else:
         sms_status = {"status": "disabled", "readable": False, "path": str(resolved_sms_db.expanduser())}
 
@@ -2104,6 +2552,8 @@ def collect_ledger_entries(
     pay_in_range = sum(1 for e in pay_entries if _in_range(int(e["timestamp"])))
     biz_in_range = sum(1 for e in biz_entries if _in_range(int(e["timestamp"])))
     sms_in_range = sum(1 for e in sms_entries if _in_range(int(e["timestamp"])))
+    excluded_income_in_range = sum(1 for ts in excluded_income_events if _in_range(ts))
+    ignored_in_range = sum(1 for ts in ignored_events if _in_range(ts))
 
     meta = {
         "pay_raw_count": pay_in_range,
@@ -2111,6 +2561,8 @@ def collect_ledger_entries(
         "mac_sms_raw_count": sms_in_range,
         "mac_sms_status": sms_status,
         "dedup_merged_count": dedup_count,
+        "excluded_income_count": excluded_income_in_range,
+        "ignored_count": ignored_in_range,
         "bank_accounts_detected": sorted(bank_accounts_seen),
         "card_balances": sorted(
             latest_card_balances.values(),
@@ -2130,12 +2582,13 @@ def query_ledger_summary(
     config: AppConfig,
     since: str | None = None,
     until: str | None = None,
+    date: str | None = None,
     rules_path: Path | None = None,
     include_sms: bool | None = None,
     sms_db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Generate a structured financial summary with category-level refund netting and transfer isolation."""
-    since_ts, until_ts, period_label = resolve_ledger_time_range(since, until)
+    since_ts, until_ts, period_label = resolve_ledger_time_range(since, until, date=date)
     rules = load_ledger_rules(rules_path)
     entries, meta = collect_ledger_entries(
         store,
@@ -2165,6 +2618,7 @@ def query_ledger_summary(
         "refund": 0,
     }
     expense_by_cat: dict[str, dict[str, Any]] = {}
+    expense_by_tag: dict[str, dict[str, Any]] = {}
     income_by_cat: dict[str, dict[str, Any]] = {}
     transfer_by_cat: dict[str, dict[str, Any]] = {}
     expense_by_channel: dict[str, dict[str, Any]] = {}
@@ -2200,11 +2654,16 @@ def query_ledger_summary(
                 if eff > 0:
                     cb = expense_by_cat.setdefault(
                         e["category"],
-                        {"category": e["category"], "amount": 0.0, "gross_amount": 0.0, "count": 0},
+                        {"category": e["category"], "amount": 0.0, "gross_amount": 0.0, "count": 0, "tag_amounts": {}},
                     )
                     cb["amount"] += eff
                     cb["gross_amount"] += amt
                     cb["count"] += 1
+                    for tg in e.get("tags") or []:
+                        cb["tag_amounts"][tg] = cb["tag_amounts"].get(tg, 0.0) + eff
+                        tb_tag = expense_by_tag.setdefault(tg, {"tag": tg, "amount": 0.0, "count": 0})
+                        tb_tag["amount"] += eff
+                        tb_tag["count"] += 1
                     chb = expense_by_channel.setdefault(
                         e["channel"],
                         {"channel": e["channel"], "label": e["channel_label"], "amount": 0.0, "count": 0},
@@ -2252,8 +2711,26 @@ def query_ledger_summary(
             }
             if "gross_amount" in r and round(r["gross_amount"], 2) != round(r["amount"], 2):
                 row_out["gross_amount"] = round(r["gross_amount"], 2)
+            if r.get("tag_amounts"):
+                row_out["tags"] = [
+                    t
+                    for t, _ in sorted(
+                        r["tag_amounts"].items(), key=lambda kv: (-kv[1], kv[0])
+                    )
+                ]
             out.append(row_out)
         return out
+
+    tag_rows = sorted(expense_by_tag.values(), key=lambda x: (-x["amount"], x["tag"]))
+    tags_out = [
+        {
+            "tag": r["tag"],
+            "amount": round(r["amount"], 2),
+            "count": r["count"],
+            "ratio_pct": round((r["amount"] / effective_expense_total) * 100, 1) if effective_expense_total > 0 else 0.0,
+        }
+        for r in tag_rows
+    ]
 
     channel_rows = sorted(expense_by_channel.values(), key=lambda x: (-x["amount"], x["channel"]))
     channels_out = [
@@ -2289,6 +2766,7 @@ def query_ledger_summary(
             **counts,
         },
         "expense_by_category": _finalize_breakdown(expense_by_cat, effective_expense_total),
+        "expense_by_tag": tags_out,
         "income_by_category": _finalize_breakdown(income_by_cat, income_total),
         "transfer_by_category": _finalize_breakdown(transfer_by_cat, transfer_total),
         "expense_by_channel": channels_out,
@@ -2306,6 +2784,8 @@ def query_ledger_summary(
             "mac_sms_raw_count": meta["mac_sms_raw_count"],
             "mac_sms_status": meta["mac_sms_status"],
             "dedup_merged_count": meta["dedup_merged_count"],
+            "excluded_income_count": meta["excluded_income_count"],
+            "ignored_count": meta["ignored_count"],
             "bank_accounts_detected": meta["bank_accounts_detected"],
             "rules_loaded": meta["rules_loaded"],
             "rules_warnings": meta["rules_warnings"],
@@ -2320,6 +2800,7 @@ def export_ledger_csv(entries: list[dict[str, Any]], csv_path: Path) -> Path:
         "time",
         "flow_type",
         "category",
+        "tags",
         "amount",
         "effective_amount",
         "refund_status",
@@ -2343,6 +2824,7 @@ def export_ledger_csv(entries: list[dict[str, Any]], csv_path: Path) -> Path:
                     "time": e["time"],
                     "flow_type": e["flow_type"],
                     "category": e["category"],
+                    "tags": " ".join(f"#{t}" for t in (e.get("tags") or [])),
                     "amount": f"{e['amount']:.2f}",
                     "effective_amount": f"{e['effective_amount']:.2f}",
                     "refund_status": e["refund_status"],
@@ -2366,8 +2848,10 @@ def query_ledger_list(
     config: AppConfig,
     since: str | None = None,
     until: str | None = None,
+    date: str | None = None,
     flow_type: str | None = None,
     category: str | None = None,
+    tag: str | None = None,
     channel: str | None = None,
     include_refunded: bool = False,
     limit: int = 100,
@@ -2377,7 +2861,7 @@ def query_ledger_list(
     sms_db_path: Path | None = None,
 ) -> dict[str, Any]:
     """List itemized ledger transactions (hides fully refunded expenses by default unless --include-refunded)."""
-    since_ts, until_ts, period_label = resolve_ledger_time_range(since, until)
+    since_ts, until_ts, period_label = resolve_ledger_time_range(since, until, date=date)
     rules = load_ledger_rules(rules_path)
     entries, meta = collect_ledger_entries(
         store,
@@ -2391,6 +2875,7 @@ def query_ledger_list(
 
     ft_filter = (flow_type or "").strip().lower()
     cat_filter = (category or "").strip().lower()
+    tag_filter = (tag or "").strip().lstrip("#").strip().lower()
     ch_filter = (channel or "").strip().lower()
 
     filtered: list[dict[str, Any]] = []
@@ -2406,6 +2891,8 @@ def query_ledger_list(
             hidden_full_refunded += 1
             continue
         if cat_filter and cat_filter not in e["category"].lower():
+            continue
+        if tag_filter and not any(tag_filter in t.lower() for t in (e.get("tags") or [])):
             continue
         if ch_filter and ch_filter not in e["channel"].lower() and ch_filter not in e["channel_label"].lower():
             continue
@@ -2429,22 +2916,30 @@ def query_ledger_list(
         "total_matched": total_matched,
         "hidden_full_refunded": hidden_full_refunded,
         "dedup_merged_count": meta["dedup_merged_count"],
+        "excluded_income_count": meta["excluded_income_count"],
         "mac_sms_status": meta["mac_sms_status"],
         "csv_exported": csv_exported,
         "entries": sliced,
     }
 
+
 def query_ledger_categories() -> dict[str, Any]:
-    """Return the built-in ledger taxonomy across all four flow types."""
+    """Return the built-in v2-final ledger taxonomy across all four flow types."""
     return {
+        "taxonomy_version": "v2-final",
         "flow_types": {
             "expense": {
                 "label": "真实支出",
                 "categories": list(EXPENSE_CATEGORIES),
+                "active_categories": list(ACTIVE_EXPENSE_CATEGORIES),
+                "fallback_categories": list(SYSTEM_FALLBACK_EXPENSE_CATEGORIES),
             },
             "income": {
                 "label": "真实收入",
                 "categories": list(INCOME_CATEGORIES),
+                "active_categories": list(ACTIVE_INCOME_CATEGORIES),
+                "fallback_categories": ["其他收入"],
+                "excluded_note": "银行活期结息/利息与零星往来还款不计入正式收入（自动排除）",
             },
             "transfer": {
                 "label": "内部划转（不计入收支）",

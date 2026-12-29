@@ -289,7 +289,7 @@ def test_ledger_end_to_end_dedup_transfer_refund_rules_and_csv(
                     display_name="零钱通",
                 ),
             ),
-            # 6) Custom override merchant ("CampusPrintShop" -> 学习与资料)
+            # 6) Custom override merchant ("CampusPrintShop" -> 办公学习)
             (
                 6,
                 7006,
@@ -416,7 +416,7 @@ def test_ledger_end_to_end_dedup_transfer_refund_rules_and_csv(
             {
                 "self_names": ["DemoSelfName"],
                 "self_cards": ["1122", "3344"],
-                "merchant_category_overrides": {"CampusPrintShop": "学习与资料"},
+                "merchant_category_overrides": {"CampusPrintShop": "办公学习"},
             },
             ensure_ascii=False,
         ),
@@ -468,12 +468,12 @@ def test_ledger_end_to_end_dedup_transfer_refund_rules_and_csv(
     exp_cats = {r["category"]: r["amount"] for r in summary["expense_by_category"]}
     assert exp_cats == {
         "支付宝快捷/未细分银行扣款": 50.0,
-        "学习与资料": 18.0,
-        "餐饮": 15.0,
-        "交通出行": 6.0,
+        "办公学习": 18.0,
+        "饮食": 15.0,
+        "交通": 6.0,
     }
     inc_cats = {r["category"]: r["amount"] for r in summary["income_by_category"]}
-    assert inc_cats == {"工资薪酬": 6000.0}
+    assert inc_cats == {"工资": 6000.0}
 
     # Latest visible card balances from both banks
     bal_map = {(b["bank_name"], b["card_last4"]): b["balance"] for b in summary["card_balances"]}
@@ -505,12 +505,16 @@ def test_ledger_end_to_end_dedup_transfer_refund_rules_and_csv(
     assert coffee["merged_sources"] == ["wechat_pay", "bank_biz"]
     assert coffee["balance_after"] == 9974.5
     assert coffee["card_last4"] == "1122"
+    assert coffee["tags"] == ["瑞幸"]
 
     assert csv_out.is_file()
     with csv_out.open("r", encoding="utf-8-sig", newline="") as fh:
         csv_rows = list(csv.DictReader(fh))
     assert len(csv_rows) == 10
-    assert any(r["merged_sources"] == "wechat_pay+bank_biz" and r["merchant"] == "瑞幸咖啡" for r in csv_rows)
+    assert any(
+        r["merged_sources"] == "wechat_pay+bank_biz" and r["merchant"] == "瑞幸咖啡" and r["tags"] == "#瑞幸"
+        for r in csv_rows
+    )
 
     # 3. Filter by --type transfer
     code, tlist = _run_json(
@@ -537,8 +541,73 @@ def test_ledger_end_to_end_dedup_transfer_refund_rules_and_csv(
     # 4. categories & rules init/show
     code, cats = _run_json(capsys, ["ledger", "categories", "--json"])
     assert code == 0
-    assert "餐饮" in cats["flow_types"]["expense"]["categories"]
+    assert cats["taxonomy_version"] == "v2-final"
+    assert cats["flow_types"]["expense"]["active_categories"] == [
+        "饮食",
+        "交通",
+        "酒店",
+        "旅行",
+        "休闲",
+        "运动",
+        "礼物",
+        "订阅",
+        "医疗",
+        "办公学习",
+        "服饰",
+        "日用",
+    ]
+    assert "保险" not in cats["flow_types"]["expense"]["categories"]
+    assert "校园卡" not in cats["flow_types"]["expense"]["categories"]
+    assert cats["flow_types"]["income"]["active_categories"] == [
+        "生活费",
+        "礼金",
+        "家教",
+        "报销",
+        "工资",
+        "奖助学金",
+    ]
     assert "信用卡还款" in cats["flow_types"]["transfer"]["categories"]
+
+    # 5. Single-day --date shortcut works on both `ledger --date` and `ledger list --date`
+    code, day_sum = _run_json(
+        capsys,
+        [
+            "ledger",
+            "--date",
+            "2027-01-10",
+            "--config",
+            str(cfg_file),
+            "--rules",
+            str(rules_file),
+            "--no-sms",
+            "--json",
+        ],
+    )
+    assert code == 0
+    assert day_sum["period"]["label"] == "2027-01-10"
+    assert day_sum["totals"]["net_expense"] == 89.0
+
+    code, day_tag = _run_json(
+        capsys,
+        [
+            "ledger",
+            "list",
+            "--date",
+            "2027-01-10",
+            "--tag",
+            "#地铁",
+            "--config",
+            str(cfg_file),
+            "--rules",
+            str(rules_file),
+            "--no-sms",
+            "--json",
+        ],
+    )
+    assert code == 0
+    assert day_tag["count"] == 1
+    assert day_tag["entries"][0]["category"] == "交通"
+    assert day_tag["entries"][0]["tags"] == ["地铁"]
 
     new_rules = tmp_path / "new_rules.json"
     code, init_res = _run_json(
@@ -558,3 +627,288 @@ def test_ledger_rules_permission_warning(tmp_path: Path) -> None:
     loaded = load_ledger_rules(p)
     assert loaded.mode_ok is False
     assert any("chmod 600" in w for w in loaded.warnings)
+
+
+def test_v2_final_taxonomy_12_expenses_6_incomes_interest_exclusion_and_tags(tmp_path: Path) -> None:
+    """Verify every v2-final expense/income category, interest/repayment exclusion, auto-tags, and rule compatibility."""
+    from wechat_cli.ledger import (
+        LedgerRules,
+        classify_ledger_entry,
+        extract_ledger_tags,
+        normalize_tags,
+    )
+
+    rules_file = tmp_path / "rules.json"
+    rules_file.write_text(
+        json.dumps(
+            {
+                "merchant_category_overrides": {
+                    "DemoLegacyBrand": "服饰",
+                    "DemoObjectBrand": {"category": "订阅", "tags": ["#自定义外设", "鼠标"]},
+                    "DemoTagOnlyMerchant": {"tags": ["#专属标签"]},
+                },
+                "income_keywords": {
+                    "生活费": ["DemoFamilySupport"],
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(rules_file, 0o600)
+    rules = load_ledger_rules(rules_file)
+    empty_rules = LedgerRules(path=tmp_path / "none.json")
+
+    def _mk(merchant: str, raw_flow: str = "expense", desc: str = "", title: str = "微信支付凭证") -> dict:
+        return {
+            "source": "wechat_pay",
+            "raw_flow": raw_flow,
+            "merchant": merchant,
+            "description": desc,
+            "title": title,
+            "channel": "wechat_balance",
+            "raw_fields": {},
+        }
+
+    # All 12 active expense categories + expected default tags
+    expense_cases = [
+        ("老成都面馆", "饮食", ["老成都"]),
+        ("星巴克臻选", "饮食", ["星巴克"]),
+        ("7-11便利店", "饮食", ["7-11"]),
+        ("野人先生冰淇淋", "饮食", ["野人先生"]),
+        ("滴滴出行科技有限公司", "交通", ["打车"]),
+        ("铁路12306", "交通", ["火车"]),
+        ("中国国际航空机票", "交通", ["机票"]),
+        ("海友酒店", "酒店", ["海友"]),
+        ("上海迪士尼乐园", "旅行", ["迪士尼"]),
+        ("泡泡玛特POP MART", "休闲", ["泡泡玛特"]),
+        ("名创优品门店", "休闲", ["名创优品"]),
+        ("某篮球馆预订", "运动", ["篮球馆"]),
+        ("某某鲜花店", "礼物", ["鲜花"]),
+        ("网易云音乐自动续费", "订阅", ["网易云"]),
+        ("中国移动话费充值", "订阅", ["话费"]),
+        ("怪兽充电宝", "订阅", ["充电宝"]),
+        ("某医院挂号费", "医疗", ["挂号", "医院"]),
+        ("校园图文打印店", "办公学习", ["打印"]),
+        ("优衣库官方旗舰店", "服饰", ["优衣库"]),
+        ("海乐生活洗衣服", "日用", ["洗衣服"]),
+        ("专业洗鞋护理店", "日用", ["洗鞋"]),
+    ]
+    for merchant, expected_cat, expected_tags in expense_cases:
+        entry = _mk(merchant)
+        res = classify_ledger_entry(entry, empty_rules)
+        assert res is not None, f"Unexpected None for {merchant}"
+        flow, cat, _ = res
+        assert flow == "expense"
+        assert cat == expected_cat, f"{merchant}: expected {expected_cat}, got {cat}"
+        tags = extract_ledger_tags(entry, empty_rules, flow_type=flow)
+        for t in expected_tags:
+            assert t in tags, f"{merchant}: expected tag {t!r} in {tags}"
+
+    # All 6 formal income categories + fallback
+    income_cases = [
+        ("DemoFamilySupport", "生活费", rules),
+        ("月度生活费转入", "生活费", empty_rules),
+        ("春节压岁钱礼金", "礼金", empty_rules),
+        ("核桃编程课时劳务", "家教", empty_rules),
+        ("差旅费报销入账", "报销", empty_rules),
+        ("公司工资代发", "工资", empty_rules),
+        ("国家奖学金发放", "奖助学金", empty_rules),
+        ("未知入账来源", "其他收入", empty_rules),
+    ]
+    for merchant, expected_cat, active_r in income_cases:
+        res = classify_ledger_entry(_mk(merchant, raw_flow="income", title="入账通知"), active_r)
+        assert res is not None, f"Unexpected None for income {merchant}"
+        assert res[0] == "income"
+        assert res[1] == expected_cat
+
+    # Small bank interest & minor repayments MUST be excluded (return None)
+    for excluded_merchant in ("人民币活期结息", "季度存款利息入账", "朋友聚餐AA还款", "随机立减金返现"):
+        assert (
+            classify_ledger_entry(_mk(excluded_merchant, raw_flow="income", title="动账提醒"), empty_rules)
+            is None
+        ), f"{excluded_merchant} should be excluded from formal income"
+
+    # Backward-compatible string override vs object override with tags
+    legacy_res = classify_ledger_entry(_mk("DemoLegacyBrand旗舰店"), rules)
+    assert legacy_res is not None and legacy_res[1] == "服饰"
+
+    obj_entry = _mk("DemoObjectBrand商贸")
+    obj_res = classify_ledger_entry(obj_entry, rules)
+    assert obj_res is not None and obj_res[1] == "订阅"
+    assert extract_ledger_tags(
+        obj_entry, rules, flow_type="expense", override_target=rules.merchant_category_overrides["DemoObjectBrand"]
+    ) == ["自定义外设", "鼠标"]
+
+    # Tag-only override preserves automatic expense categorization while applying custom tags
+    tag_only_entry = _mk("DemoTagOnlyMerchant咖啡")
+    tag_only_res = classify_ledger_entry(tag_only_entry, rules)
+    assert tag_only_res is not None and tag_only_res[1] == "饮食"
+    assert extract_ledger_tags(
+        tag_only_entry,
+        rules,
+        flow_type="expense",
+        override_target=rules.merchant_category_overrides["DemoTagOnlyMerchant"],
+    ) == ["专属标签"]
+
+    # Tag normalization strips leading '#' and deduplicates
+    assert normalize_tags(["#星巴克", "星巴克", "  ##老成都 ", ""]) == ["星巴克", "老成都"]
+
+
+def test_ledger_excluded_interest_and_human_tag_formatting(capsys, tmp_path: Path) -> None:
+    """End-to-end check that quarterly bank interest is excluded with count notice and #tags render in CLI output."""
+    base = tmp_path / "decrypted"
+    for sub in ("contact", "session", "message"):
+        (base / sub).mkdir(parents=True)
+
+    cctx = zstandard.ZstdCompressor()
+    with sqlite3.connect(base / "contact" / "contact.db") as conn:
+        conn.execute(
+            "CREATE TABLE contact (id INTEGER PRIMARY KEY, username TEXT, local_type INTEGER, alias TEXT, encrypt_username TEXT, flag INTEGER, delete_flag INTEGER, verify_flag INTEGER, remark TEXT, nick_name TEXT)"
+        )
+        conn.execute("CREATE TABLE stranger AS SELECT * FROM contact WHERE 0")
+        conn.executemany(
+            "INSERT INTO contact VALUES (?, ?, 1, '', '', 0, 0, 8, '', ?)",
+            [
+                (1, WECHAT_PAY_ID, "微信支付"),
+                (2, "biz_icbc_bank", "中国工商银行客户服务"),
+            ],
+        )
+    with sqlite3.connect(base / "session" / "session.db") as conn:
+        conn.execute(
+            "CREATE TABLE SessionTable (username TEXT PRIMARY KEY, type INTEGER, unread_count INTEGER, is_hidden INTEGER, summary TEXT, last_timestamp INTEGER, sort_timestamp INTEGER, last_msg_type INTEGER, last_msg_sender TEXT, last_sender_display_name TEXT)"
+        )
+        conn.execute("CREATE TABLE SessionNoContactInfoTable (username TEXT PRIMARY KEY, session_title TEXT)")
+    with sqlite3.connect(base / "message" / "message_0.db") as conn:
+        conn.execute("CREATE TABLE Name2Id (user_name TEXT PRIMARY KEY, is_session INTEGER)")
+
+    ts_day = int(dt.datetime(2027, 3, 21, 10, 0, 0).timestamp())
+    with sqlite3.connect(base / "message" / "biz_message_0.db") as conn:
+        conn.execute("CREATE TABLE Name2Id (user_name TEXT PRIMARY KEY, is_session INTEGER)")
+        conn.execute("INSERT INTO Name2Id (rowid, user_name, is_session) VALUES (1, ?, 1)", (WECHAT_PAY_ID,))
+        conn.execute("INSERT INTO Name2Id (rowid, user_name, is_session) VALUES (2, 'biz_icbc_bank', 1)")
+
+        t_pay = _create_msg_table(conn, WECHAT_PAY_ID)
+        xml_pay = _make_template_xml(
+            "微信支付凭证",
+            {"商户名称": "DemoGadgetStore"},
+            topline_key="使用零钱支付",
+            topline_val="￥199.00",
+            display_name="DemoGadgetStore",
+        )
+        conn.execute(
+            f"INSERT INTO {t_pay} VALUES (1, 9101, ?, 1, 1, ?, 0, 0, 0, 0, 0, '', ?, '', NULL, 4, 0)",
+            ((5 << 32) | 49, ts_day, cctx.compress(xml_pay.encode())),
+        )
+
+        t_icbc = _create_msg_table(conn, "biz_icbc_bank")
+        xml_interest = _make_template_xml(
+            "动账提醒",
+            {
+                "交易时间": "2027-03-21 08:30:00",
+                "交易类型": "活期结息",
+                "交易金额": "+1.25元",
+                "可用余额": "5001.25元",
+            },
+            first_data="您尾号3344的工商银行账户结息入账",
+        )
+        conn.execute(
+            f"INSERT INTO {t_icbc} VALUES (1, 9102, ?, 1, 2, ?, 0, 0, 0, 0, 0, '', ?, '', NULL, 4, 0)",
+            ((5 << 32) | 49, ts_day - 5400, cctx.compress(xml_interest.encode())),
+        )
+
+    rules_file = tmp_path / "rules.json"
+    rules_file.write_text(
+        json.dumps(
+            {"merchant_category_overrides": {"DemoGadgetStore": {"category": "订阅", "tags": ["鼠标"]}}},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(rules_file, 0o600)
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({"db_dir": str(base)}), encoding="utf-8")
+    os.chmod(cfg_file, 0o600)
+
+    # JSON summary: interest excluded, balance still tracked, tag aggregated
+    code, summary = _run_json(
+        capsys,
+        [
+            "ledger",
+            "--date",
+            "2027-03-21",
+            "--config",
+            str(cfg_file),
+            "--rules",
+            str(rules_file),
+            "--no-sms",
+            "--json",
+        ],
+    )
+    assert code == 0
+    assert summary["totals"]["income"] == 0.0
+    assert summary["totals"]["net_expense"] == 199.0
+    assert summary["sources"]["excluded_income_count"] == 1
+    assert summary["expense_by_category"] == [
+        {"category": "订阅", "amount": 199.0, "count": 1, "ratio_pct": 100.0, "tags": ["鼠标"]}
+    ]
+    assert summary["expense_by_tag"] == [
+        {"tag": "鼠标", "amount": 199.0, "count": 1, "ratio_pct": 100.0}
+    ]
+    assert summary["card_balances"][0]["balance"] == 5001.25
+
+    # Human summary & list output include #tag and Excluded Income notice
+    code = main(
+        [
+            "ledger",
+            "--date",
+            "2027-03-21",
+            "--config",
+            str(cfg_file),
+            "--rules",
+            str(rules_file),
+            "--no-sms",
+        ]
+    )
+    assert code == 0
+    out_sum = capsys.readouterr().out
+    assert "#鼠标" in out_sum
+    assert "Excluded Income: 1 tx" in out_sum
+
+    code = main(
+        [
+            "ledger",
+            "list",
+            "--date",
+            "2027-03-21",
+            "--config",
+            str(cfg_file),
+            "--rules",
+            str(rules_file),
+            "--no-sms",
+        ]
+    )
+    assert code == 0
+    out_list = capsys.readouterr().out
+    assert "(expense/订阅)" in out_list
+    assert "#鼠标" in out_list
+
+    # Conflicting --date and --since must error cleanly
+    code = main(
+        [
+            "ledger",
+            "--date",
+            "2027-03-21",
+            "--since",
+            "2027-03-01",
+            "--config",
+            str(cfg_file),
+            "--rules",
+            str(rules_file),
+            "--no-sms",
+            "--json",
+        ]
+    )
+    assert code == 1
+    err_payload = json.loads(capsys.readouterr().out)
+    assert err_payload["error"] == "query_error"

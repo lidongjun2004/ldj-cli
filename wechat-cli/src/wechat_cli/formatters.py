@@ -359,13 +359,32 @@ def format_ledger_summary(data: dict[str, Any]) -> str:
         f"- Sources: pay={src['pay_raw_count']}, bank_biz={src['bank_biz_raw_count']}, mac_sms={src.get('mac_sms_raw_count', 0)} ({sms_st}), dedup_merged={src['dedup_merged_count']}",
     ]
 
+    excl_inc = int(src.get("excluded_income_count") or 0)
+    if excl_inc > 0:
+        lines.append(
+            f"- Excluded Income: {excl_inc} tx (bank interest / minor repayments, excluded under v2-final)"
+        )
+
     if data["expense_by_category"]:
         lines.append("")
         lines.append("## Expense by Category (Net Effective)")
         for row in data["expense_by_category"]:
             gross_note = f", gross {row['gross_amount']:.2f}" if "gross_amount" in row else ""
+            tag_str = (
+                " | " + " ".join(f"#{t}" for t in row["tags"])
+                if row.get("tags")
+                else ""
+            )
             lines.append(
-                f"- {row['category']}: {row['amount']:.2f} {data['currency']} ({row['ratio_pct']:.1f}%, {row['count']} tx{gross_note})"
+                f"- {row['category']}: {row['amount']:.2f} {data['currency']} ({row['ratio_pct']:.1f}%, {row['count']} tx{gross_note}){tag_str}"
+            )
+
+    if data.get("expense_by_tag"):
+        lines.append("")
+        lines.append("## Expense by Tag")
+        for row in data["expense_by_tag"][:15]:
+            lines.append(
+                f"- #{row['tag']}: {row['amount']:.2f} {data['currency']} ({row['ratio_pct']:.1f}%, {row['count']} tx)"
             )
 
     if data["income_by_category"]:
@@ -429,6 +448,11 @@ def format_ledger_list(data: dict[str, Any]) -> str:
         merged = " [merged]" if len(e.get("merged_sources") or []) > 1 else ""
         bal = f" (bal: {e['balance_after']:.2f})" if e.get("balance_after") is not None else ""
         desc = f" — {e['description']}" if e.get("description") and e["description"] != e["merchant"] else ""
+        tag_part = (
+            " " + " ".join(f"#{t}" for t in e["tags"])
+            if e.get("tags")
+            else ""
+        )
         ref_note = ""
         if e.get("refund_status") == "partial_refund":
             ref_note = f" [net {e['effective_amount']:.2f}, refunded {e['refunded_amount']:.2f}]"
@@ -436,16 +460,19 @@ def format_ledger_list(data: dict[str, Any]) -> str:
             ref_note = " [FULL REFUND -> net 0.00]"
         lines.append(
             f"- [{e['time']}] ({e['flow_type']}/{e['category']}) {e['amount']:.2f} {e['currency']}{ref_note} | "
-            f"{e['merchant']}{desc} | {e['channel_label']}{card}{bal}{merged}"
+            f"{e['merchant']}{desc}{tag_part} | {e['channel_label']}{card}{bal}{merged}"
         )
     return "\n".join(lines)
 
 
 def format_ledger_categories(data: dict[str, Any]) -> str:
-    lines = ["# Ledger Categories"]
+    ver = f" [{data['taxonomy_version']}]" if data.get("taxonomy_version") else ""
+    lines = [f"# Ledger Categories{ver}"]
     for ft, info in data["flow_types"].items():
         lines.append(f"\n## {ft} ({info['label']})")
         lines.append("- " + "、".join(info["categories"]))
+        if info.get("excluded_note"):
+            lines.append(f"- 口径说明: {info['excluded_note']}")
     lines.append("\n## Channels")
     for k, v in data["channels"].items():
         lines.append(f"- `{k}`: {v}")

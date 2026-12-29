@@ -142,8 +142,8 @@ def test_three_source_dedup_category_refund_netting_and_dual_card_self_transfer(
 
     Validates:
       1. 3-source dedup: WeChat Pay *1122 coffee + CMB 95555 SMS *1122 coffee (40s later) -> merged into 1 expense with card balance
-      2. Full refund ("bought then returned"): Jacket 399.00 bought & fully refunded 2 days later -> effective_amount=0, completely removed from 购物日用 category & net_expense, hidden in default list, visible with --include-refunded
-      3. Partial refund: Grocery 100.00 bought & refunded 30.00 -> net 70.00 in 购物日用
+      2. Full refund ("bought then returned"): Jacket 399.00 bought & fully refunded 2 days later -> effective_amount=0, completely removed from 服饰 category & net_expense, hidden in default list, visible with --include-refunded
+      3. Partial refund: Grocery 100.00 bought & refunded 30.00 -> net 70.00 in 饮食
       4. Cross-month unmatched refund: 20.00 refund whose purchase was 40 days ago -> listed in unmatched_refunds and deducted from net_expense without making any category negative
       5. Cross-card same-amount self-transfer WITHOUT self_names configured: CMB *1122 transfers out 3000.00 + ICBC *3344 receives 3000.00 5 min later -> auto-paired as transfer (excluded from both income & expense!)
       6. Dual CMB card internal transfer: CMB *1122 out 1500.00 + CMB *2233 credit card repayment in 1500.00 2 min later -> auto-paired as 信用卡还款 transfer
@@ -225,7 +225,7 @@ def test_three_source_dedup_category_refund_netting_and_dual_card_self_transfer(
                     topline_val="￥399.00",
                 ),
             ),
-            # 4) Supermarket 100.00 -> partially refunded 30.00 (net 70.00 in 购物日用)
+            # 4) Supermarket 100.00 -> partially refunded 30.00 (net 70.00 in 饮食)
             (
                 4,
                 10004,
@@ -428,8 +428,8 @@ def test_three_source_dedup_category_refund_netting_and_dual_card_self_transfer(
 
     # Expenses:
     #   Coffee: 30.00 (merged wechat_pay + mac_sms -> 1 record!) -> effective 30.00 (餐饮)
-    #   Jacket: 399.00 -> FULL REFUND 399.00 -> effective 0.00 (REMOVED from 购物日用!)
-    #   Supermarket: 100.00 -> PARTIAL REFUND 30.00 -> effective 70.00 (购物日用)
+    #   Jacket: 399.00 -> FULL REFUND 399.00 -> effective 0.00 (REMOVED from 服饰!)
+    #   Supermarket: 100.00 -> PARTIAL REFUND 30.00 -> effective 70.00 (饮食)
     #   Alipay quick-pay: 55.00 (from 95555 attributedBody) -> effective 55.00 (支付宝快捷/未细分银行扣款)
     #   Unmatched cross-month refund: 20.00 -> deducted from net_expense total
     # Gross expense = 30 + 399 + 100 + 55 = 584.00
@@ -442,11 +442,11 @@ def test_three_source_dedup_category_refund_netting_and_dual_card_self_transfer(
     assert summary["totals"]["net_cashflow"] == 7865.0
 
     # Category totals MUST reflect post-refund effective spending only (Jacket 399 completely gone!)
+    # Under v2-final: 盒马鲜生 (net 70.0) + 星巴克咖啡 (30.0) both belong to 饮食 (total 100.0, 2 tx)
     cat_map = {r["category"]: (r["amount"], r["count"]) for r in summary["expense_by_category"]}
     assert cat_map == {
-        "购物日用": (70.0, 1),
+        "饮食": (100.0, 2),
         "支付宝快捷/未细分银行扣款": (55.0, 1),
-        "餐饮": (30.0, 1),
     }
 
     # Self-transfers: 3000 (out) + 3000 (in) + 1500 (out) + 1500 (in) = 9000 total legs, 2 auto-pairs

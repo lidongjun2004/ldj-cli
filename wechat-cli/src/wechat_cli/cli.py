@@ -213,27 +213,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_pay.add_argument("--direction", choices=("all", "expense", "income", "refund", "summary", "notice"), default="all", help="Filter by bill direction")
     p_pay.add_argument("-n", "--limit", type=int, default=50, help="Maximum bills to return (default: 50)")
 
+    def _add_ledger_query_flags(target: argparse.ArgumentParser, suppress_defaults: bool = False) -> None:
+        d = argparse.SUPPRESS if suppress_defaults else None
+        target.add_argument("--date", default=d, help="Single day shortcut (YYYY-MM-DD, today, yesterday)")
+        target.add_argument("--since", default=d, help="Start period (YYYY-MM-DD, YYYY-MM, 30d, this-month, last-month, this-year)")
+        target.add_argument("--until", default=d, help="End period (YYYY-MM-DD, YYYY-MM, or relative)")
+        target.add_argument("--rules", default=d, help=f"Path to ledger_rules.json (default: {DEFAULT_LEDGER_RULES_PATH})")
+        target.add_argument(
+            "--include-sms",
+            dest="include_sms",
+            action="store_true",
+            default=d,
+            help="Include macOS Messages bank SMS alerts (auto-enabled when readable)",
+        )
+        target.add_argument(
+            "--no-sms",
+            dest="include_sms",
+            action="store_false",
+            default=d,
+            help="Disable macOS Messages bank SMS alerts",
+        )
+        target.add_argument("--sms-db", dest="sms_db", default=d, help="Override macOS Messages chat.db path")
+
     # ledger
     p_ledger = sub.add_parser(
         "ledger",
         help="Zero-manual personal ledger merging WeChat Pay & bank alerts with transfer/refund separation",
     )
     _add_common_flags(p_ledger, suppress_defaults=True)
+    _add_ledger_query_flags(p_ledger, suppress_defaults=False)
     ledger_sub = p_ledger.add_subparsers(dest="ledger_action", metavar="<action>")
 
-    p_lsum = ledger_sub.add_parser("summary", help="Summarize real income, net expense, refunds, self-transfers, categories, and card balances")
+    p_lsum = ledger_sub.add_parser("summary", help="Summarize real income, net expense, refunds, self-transfers, categories, tags, and card balances")
     _add_common_flags(p_lsum, suppress_defaults=True)
-    p_lsum.add_argument("--since", help="Start period (YYYY-MM-DD, YYYY-MM, 30d, this-month, last-month, this-year)")
-    p_lsum.add_argument("--until", help="End period (YYYY-MM-DD, YYYY-MM, or relative)")
-    p_lsum.add_argument("--rules", help=f"Path to ledger_rules.json (default: {DEFAULT_LEDGER_RULES_PATH})")
-    p_lsum.add_argument("--include-sms", dest="include_sms", action="store_true", default=None, help="Include macOS Messages bank SMS alerts (auto-enabled when readable)")
-    p_lsum.add_argument("--no-sms", dest="include_sms", action="store_false", help="Disable macOS Messages bank SMS alerts")
-    p_lsum.add_argument("--sms-db", dest="sms_db", help="Override macOS Messages chat.db path")
+    _add_ledger_query_flags(p_lsum, suppress_defaults=True)
 
     p_llist = ledger_sub.add_parser("list", help="List itemized deduplicated ledger transactions (supports --csv)")
     _add_common_flags(p_llist, suppress_defaults=True)
-    p_llist.add_argument("--since", help="Start period (YYYY-MM-DD, YYYY-MM, 30d, this-month, last-month)")
-    p_llist.add_argument("--until", help="End period")
+    _add_ledger_query_flags(p_llist, suppress_defaults=True)
     p_llist.add_argument(
         "--type",
         dest="flow_type",
@@ -242,14 +259,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter by flow_type",
     )
     p_llist.add_argument("--category", help="Filter by category substring")
+    p_llist.add_argument("--tag", help="Filter by tag (with or without leading #)")
     p_llist.add_argument("--channel", help="Filter by payment channel (wechat_balance, wechat_bank_card, alipay, apple_pay, bank_card)")
     p_llist.add_argument("--include-refunded", action="store_true", help="Include fully refunded ('bought then returned') expenses in output")
     p_llist.add_argument("-n", "--limit", type=int, default=100, help="Maximum rows displayed (default: 100)")
     p_llist.add_argument("--csv", dest="csv_path", help="Export all matched rows in range to UTF-8 BOM CSV file")
-    p_llist.add_argument("--rules", help=f"Path to ledger_rules.json (default: {DEFAULT_LEDGER_RULES_PATH})")
-    p_llist.add_argument("--include-sms", dest="include_sms", action="store_true", default=None, help="Include macOS Messages bank SMS alerts (auto-enabled when readable)")
-    p_llist.add_argument("--no-sms", dest="include_sms", action="store_false", help="Disable macOS Messages bank SMS alerts")
-    p_llist.add_argument("--sms-db", dest="sms_db", help="Override macOS Messages chat.db path")
 
     p_lcat = ledger_sub.add_parser("categories", help="Show built-in flow types, categories, and channel taxonomy")
     _add_common_flags(p_lcat, suppress_defaults=True)
@@ -575,6 +589,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             sms_db_override = Path(args.sms_db).expanduser() if getattr(args, "sms_db", None) else None
             include_sms_flag = getattr(args, "include_sms", None)
+            date_arg = getattr(args, "date", None)
             if action == "list":
                 csv_out = Path(args.csv_path).expanduser() if getattr(args, "csv_path", None) else None
                 data = query_ledger_list(
@@ -582,8 +597,10 @@ def main(argv: list[str] | None = None) -> int:
                     config,
                     since=getattr(args, "since", None),
                     until=getattr(args, "until", None),
+                    date=date_arg,
                     flow_type=getattr(args, "flow_type", "all"),
                     category=getattr(args, "category", None),
+                    tag=getattr(args, "tag", None),
                     channel=getattr(args, "channel", None),
                     include_refunded=bool(getattr(args, "include_refunded", False)),
                     limit=getattr(args, "limit", 100),
@@ -600,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
                 config,
                 since=getattr(args, "since", None),
                 until=getattr(args, "until", None),
+                date=date_arg,
                 rules_path=rules_override,
                 include_sms=include_sms_flag,
                 sms_db_path=sms_db_override,

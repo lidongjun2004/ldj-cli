@@ -33,7 +33,7 @@ def decompress_content(value: Any, ct_flag: int | None = None) -> str:
         return value
     if isinstance(value, memoryview):
         value = value.tobytes()
-    if isinstance(value, (bytes, bytearray)):
+    if isinstance(value, bytes | bytearray):
         raw = bytes(value)
         if not raw:
             return ""
@@ -52,7 +52,7 @@ def decode_bytes_safe(value: Any) -> str:
         return ""
     if isinstance(value, str):
         return value
-    if isinstance(value, (bytes, bytearray, memoryview)):
+    if isinstance(value, bytes | bytearray | memoryview):
         return bytes(value).decode("utf-8", errors="replace")
     return str(value)
 
