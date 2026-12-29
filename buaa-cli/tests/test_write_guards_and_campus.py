@@ -449,20 +449,35 @@ def test_live_calibrated_protocols_regression(
                 "wjzblist": [
                     {
                         "tklist": [
-                            {"tmid": "7541", "tmlx": "1", "tmxxlist": [{"tmxxid": "9180", "xxmc": "优秀", "xxfz": 9.5}, {"tmxxid": "9181", "xxmc": "良好", "xxfz": 7.5}]},
-                            {"tmid": "7548", "tmlx": "6", "tmxxlist": []},
+                            {"tmid": "7541", "tmlx": "1", "tgmc": "教学内容", "tmxxlist": [{"tmxxid": "9180", "xxmc": "优秀", "xxfz": 9.5}, {"tmxxid": "9181", "xxmc": "良好", "xxfz": 7.5}]},
+                            {"tmid": "7547", "tmlx": "6", "tgmc": "优秀之处", "tmxxlist": [{"tmxxid": "9210"}]},
+                            {"tmid": "7548", "tmlx": "6", "tgmc": "不足之处", "tmxxlist": [{"tmxxid": "9211"}]},
                         ]
                     }
                 ],
             },
-            "pjxtPjjgPjjgckb": [{"pjid": "P1", "bprdm": "T001", "kcdm": "C101"}],
-            "pjmap": {"RWID": "RW1"},
+            "pjxtPjjgPjjgckb": [
+                {"pjid": "P1", "pjrjsdm": "JS1", "wjid": "WJ1", "wjssrwid": "RW1", "bprdm": "T001", "bprmc": None, "kcdm": "C101"},
+                {"pjid": "P2", "pjrjsdm": "JS1", "wjid": "WJ1", "wjssrwid": "RW1", "bprdm": "T001", "bprmc": None, "kcdm": "C101"},
+            ],
+            "pjmap": {"RWID": "RW1", "PJJGBM": "TB1", "PJJGXXBM": "TB2"},
         },
         score_level="good",
-        comment="课程讲解清晰",
+        comment="课程讲解清晰，收获很多。",
+        teacher_name_fallback="张老师",
     )
-    assert built["pjjglist"][0]["pjdf"] == 7.5
-    assert built["pjjglist"][0]["pjxxlist"][0]["xxdalist"] == ["9181"]
+    assert built["pjidlist"] == []
+    assert len(built["pjjglist"]) == 1
+    rec0 = built["pjjglist"][0]
+    assert rec0["pjdf"] == 7.5
+    assert rec0["zsxz"] == "JS1"
+    assert rec0["bprmc"] == "张老师"
+    assert rec0["pjmap"]["RWID"] == "RW1"
+    assert rec0["pjxxlist"][0]["xxdalist"] == ["9181"]
+    assert rec0["pjxxlist"][1]["xxdalist"] == ["<p>课程讲解清晰，收获很多。</p>"]
+    assert rec0["pjxxlist"][1]["wjstctid"] == "9210"
+    assert rec0["pjxxlist"][2]["xxdalist"] == []
+    assert rec0["pjxxlist"][2]["wjstctid"] == "9211"
 
     # 3. XK out-of-round graceful response
     xk_tr = transport_factory.build(lambda r: make_response("https://byxk.buaa.edu.cn/xsxk/auth/cas", text="<html>学生不在选课轮次中，暂时不能登录</html>"))

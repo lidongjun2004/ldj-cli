@@ -9,6 +9,7 @@ Live-verified 2026-12 protocol on `spoc.buaa.edu.cn/pjxt`:
   - Real completion fields: `ypjcs` (evaluated count) >= `xypjcs` (required count)
 - Topic form: `/pjxt/evaluationMethodSix/getQuestionnaireTopic`
 - Submit: `/pjxt/evaluationMethodSix/submitSaveEvaluation` (strictly guarded by --dry-run / --yes)
+  - Followed by `/pjxt/personnelEvaluation/checkWhetherTheTaskIsEvaluable` & `/pjxt/system/property`
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ PJXT_Q_LIST_URL = f"{PJXT_BASE}/evaluationMethodSix/getQuestionnaireListToTask"
 PJXT_REVIEWS_URL = f"{PJXT_BASE}/evaluationMethodSix/getRequiredReviewsData"
 PJXT_TOPIC_URL = f"{PJXT_BASE}/evaluationMethodSix/getQuestionnaireTopic"
 PJXT_SUBMIT_URL = f"{PJXT_BASE}/evaluationMethodSix/submitSaveEvaluation"
+PJXT_CHECK_EVALUABLE_URL = f"{PJXT_BASE}/personnelEvaluation/checkWhetherTheTaskIsEvaluable"
+PJXT_SYS_PROPERTY_URL = f"{PJXT_BASE}/system/property"
 
 _SCORE_LEVEL_LABEL = {
     "perfect": "优秀",
@@ -143,6 +146,7 @@ def fetch_evaluation_tasks(
                     "rwh": str(row.get("rwh") or ""),
                     "sxz": str(row.get("sxz") or ""),
                     "zdmc": str(row.get("zdmc") or "STID"),
+                    "pjrdm": str(row.get("pjrdm") or ""),
                     "completed": is_done,
                     "raw_key": str(row.get("pjid") or row.get("id") or row.get("sxz") or ""),
                 }
@@ -160,20 +164,46 @@ def fetch_evaluation_tasks(
     }
 
 
+def _should_fill_subjective(question_title: str, score_level: str, *, seen_subjective_idx: int) -> bool:
+    """Route positive comments to '优秀之处' and critical comments to '不足之处'."""
+    if any(kw in question_title for kw in ("不足", "建议", "缺点", "改进")):
+        return score_level in ("average", "unqualified")
+    if any(kw in question_title for kw in ("优秀", "优点", "亮点")):
+        return score_level in ("perfect", "good")
+    return seen_subjective_idx == 0
+
+
 def _build_pjxt_submit_body(
     topic_entry: dict[str, Any],
     *,
     score_level: str,
     comment: str,
+    teacher_name_fallback: str = "",
 ) -> dict[str, Any]:
-    """Assemble real `submitSaveEvaluation` payload from `getQuestionnaireTopic` response."""
+    """Assemble real `submitSaveEvaluation` payload from `getQuestionnaireTopic` response.
+
+    Aligned with `pjxt` 2026 schema:
+    - Top-level: `{"pjidlist": [], "pjjglist": [single_record], "pjzt": "1"}`
+    - `pjjglist[0]` embeds `pjmap`, `zsxz` (`pjrjsdm`), `pjdf`, `wtjjy`, required
+      literal fields (`pjsx`, `pjfs`, `pjlx`, `stzjid`, `sfxxpj`, `sfnm`, nulls),
+      and `pjxxlist` (choice items + `<p>`-wrapped subjective answers).
+    """
     target_label = _SCORE_LEVEL_LABEL[score_level]
     wj = topic_entry.get("pjxtWjWjbReturnEntity") or {}
-    pjjg_list = topic_entry.get("pjxtPjjgPjjgckb") or []
+    pjjg_raw = topic_entry.get("pjxtPjjgPjjgckb") or []
     pjmap = topic_entry.get("pjmap") or {}
+    clean_comment = comment.strip()
+
+    base_rec = next((x for x in pjjg_raw if isinstance(x, dict)), None)
+    if base_rec is None:
+        return {"pjidlist": [], "pjjglist": [], "pjzt": "1"}
+
+    wjid = str(base_rec.get("wjid") or wj.get("wjid") or "")
+    wjssrwid = str(base_rec.get("wjssrwid") or wj.get("rwid") or "")
 
     pjxx_items: list[dict[str, Any]] = []
     total_score = 0.0
+    subjective_idx = 0
     for zb in wj.get("wjzblist") or []:
         if not isinstance(zb, dict):
             continue
@@ -182,6 +212,7 @@ def _build_pjxt_submit_body(
                 continue
             tmid = str(tm.get("tmid") or "")
             tmlx = str(tm.get("tmlx") or "")
+            tgmc = str(tm.get("tgmc") or "")
             opts = [o for o in (tm.get("tmxxlist") or []) if isinstance(o, dict)]
             if tmlx == "1" and opts:
                 chosen = next((o for o in opts if str(o.get("xxmc") or "") == target_label), opts[0])
@@ -191,40 +222,67 @@ def _build_pjxt_submit_body(
                     {
                         "sjly": "1",
                         "stlx": "1",
-                        "wjid": str(tm.get("wjid") or wj.get("wjid") or ""),
-                        "wjssrwid": str(wj.get("rwid") or ""),
+                        "wjid": str(tm.get("wjid") or wjid),
+                        "wjssrwid": wjssrwid,
                         "wjstctid": "",
                         "wjstid": tmid,
                         "xxdalist": [str(chosen.get("tmxxid") or "")],
+                        "wtjjy": "",
                     }
                 )
             elif tmlx == "6":
+                ct_id = str(opts[0].get("tmxxid") or "") if opts else ""
+                ans_list = (
+                    [f"<p>{clean_comment}</p>"]
+                    if clean_comment and _should_fill_subjective(tgmc, score_level, seen_subjective_idx=subjective_idx)
+                    else []
+                )
+                subjective_idx += 1
                 pjxx_items.append(
                     {
                         "sjly": "1",
                         "stlx": "6",
-                        "wjid": str(tm.get("wjid") or wj.get("wjid") or ""),
-                        "wjssrwid": str(wj.get("rwid") or ""),
-                        "wjstctid": "",
+                        "wjid": str(tm.get("wjid") or wjid),
+                        "wjssrwid": wjssrwid,
+                        "wjstctid": ct_id,
                         "wjstid": tmid,
-                        "xxdalist": [comment.strip()],
+                        "xxdalist": ans_list,
                     }
                 )
 
-    out_pjjg: list[dict[str, Any]] = []
-    for base_rec in pjjg_list:
-        if not isinstance(base_rec, dict):
-            continue
-        rec = dict(base_rec)
-        rec["pjzt"] = "1"
-        rec["pjdf"] = round(total_score, 2)
-        rec["wtjjy"] = comment.strip()
-        rec["pjxxlist"] = pjxx_items
-        out_pjjg.append(rec)
+    rec: dict[str, Any] = {
+        "pjid": base_rec.get("pjid") or "",
+        "pjrjsdm": base_rec.get("pjrjsdm") or "",
+        "zsxz": base_rec.get("pjrjsdm") or "",
+        "rwh": base_rec.get("rwh") or "",
+        "wjssrwid": wjssrwid,
+        "wjid": wjid,
+        "xnxq": base_rec.get("xnxq") or "",
+        "kcdm": base_rec.get("kcdm") or "",
+        "kcmc": base_rec.get("kcmc") or "",
+        "bprdm": base_rec.get("bprdm") or "",
+        "bprmc": base_rec.get("bprmc") or teacher_name_fallback or "",
+        "pjrdm": base_rec.get("pjrdm") or "",
+        "pjrxm": base_rec.get("pjrxm") or "",
+        "pjdf": round(total_score, 2),
+        "wtjjy": clean_comment,
+        "pjmap": pjmap,
+        "pjxxlist": pjxx_items,
+        "pjsx": 1,
+        "pjfs": "1",
+        "pjlx": "2",
+        "stzjid": "xx",
+        "sfxxpj": "1",
+        "sfnm": "1",
+        "xhgs": None,
+        "sqzt": None,
+        "yxfz": None,
+        "sdrs": None,
+    }
 
     return {
-        "pjjglist": out_pjjg,
-        "pjmap": pjmap,
+        "pjidlist": [],
+        "pjjglist": [rec],
         "pjzt": "1",
     }
 
@@ -279,8 +337,9 @@ def submit_evaluation(
 
     _activate_pjxt(transport)
 
-    # Try resolving full questionnaire topic schema for real pjxt submission
+    # Resolve full questionnaire topic schema for real pjxt submission
     submit_body: dict[str, Any] = fallback_payload
+    used_full_schema = False
     try:
         task_info = fetch_evaluation_tasks(transport, include_completed=False)
         term_code = str(task_info.get("term_code") or "")
@@ -307,6 +366,7 @@ def submit_evaluation(
                     "ypjcs": "0",
                     "xypjcs": "1",
                     "sxz": str(matched.get("sxz") or ""),
+                    "pjrdm": str(matched.get("pjrdm") or ""),
                     "bpdm": teacher_id,
                     "rwh": str(matched.get("rwh") or ""),
                 },
@@ -314,9 +374,15 @@ def submit_evaluation(
             topic_json = topic_resp.json()
             t_res = topic_json.get("result") if isinstance(topic_json, dict) else None
             if isinstance(t_res, list) and t_res and isinstance(t_res[0], dict):
-                built = _build_pjxt_submit_body(t_res[0], score_level=score_level, comment=comment)
+                built = _build_pjxt_submit_body(
+                    t_res[0],
+                    score_level=score_level,
+                    comment=comment,
+                    teacher_name_fallback=str(matched.get("teacher_name") or ""),
+                )
                 if built.get("pjjglist"):
                     submit_body = built
+                    used_full_schema = True
     except Exception:
         submit_body = fallback_payload
 
@@ -325,6 +391,20 @@ def submit_evaluation(
     code = str(body.get("code") or "") if isinstance(body, dict) else ""
     if code != "200":
         raise ApiError(f"评教提交失败：{body}")
+
+    # Post-submit state sync expected by pjxt backend
+    if used_full_schema:
+        try:
+            transport.request(
+                "POST",
+                PJXT_CHECK_EVALUABLE_URL,
+                params={"rwid": task_id, "wjid": questionnaire_id, "sfyp": "0"},
+                data=b"",
+            )
+            transport.request("POST", PJXT_SYS_PROPERTY_URL, data=b"")
+        except Exception:
+            pass
+
     return {
         "dry_run": False,
         "executed": True,
