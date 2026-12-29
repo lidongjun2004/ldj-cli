@@ -624,3 +624,54 @@ def test_sms_false_positive_rejection_and_regression_cases() -> None:
         )
         is None
     )
+
+
+def test_icbc_account_type_last4_and_auto_deduct_channel() -> None:
+    from wechat_cli.ledger import normalize_pay_record, parse_bank_biz_alert
+    from wechat_cli.parsers import parse_pay_record
+
+    # ICBC service-account alert stores card last4 in field "账号类型"
+    biz_alert = {
+        "local_id": 50,
+        "server_id": 10050,
+        "create_time": 1798434532,
+        "account": "gh_icbc_demo",
+        "account_name": "中国工商银行客户服务",
+        "kind": "template",
+        "title": "动账交易提醒",
+        "topline_key": "",
+        "topline_value": "",
+        "first_data": "",
+        "fields": {
+            "账号类型": "尾号1234的借记卡",
+            "交易时间": "2026年12月28日13:08",
+            "交易类型": "消费支付宝-示例商贸有限公司",
+            "交易金额": "出账 294.00 人民币元",
+        },
+    }
+    parsed_biz = parse_bank_biz_alert(biz_alert)
+    assert parsed_biz is not None
+    assert parsed_biz["bank_name"] == "工商银行"
+    assert parsed_biz["card_last4"] == "1234"
+    assert parsed_biz["channel"] == "alipay"
+    assert parsed_biz["amount"] == 294.0
+
+    # WeChat auto-deduct card ("通过...扣款") must resolve to wechat_bank_card + bank_name + card_last4
+    deduct_xml = """<msg><appmsg><title>已扣费¥8.70</title><mmreader>
+      <template_header><title>自定义模板</title><display_name>PowerBank Co</display_name></template_header>
+      <template_detail><line_content>
+        <topline><key><word>通过工商银行储蓄卡(1234)扣款</word></key><value><word>￥8.70</word></value></topline>
+        <lines>
+          <line><key><word>扣费服务</word></key><value><word>共享充电宝</word></value></line>
+          <line><key><word>扣费内容</word></key><value><word>免押租借充电宝</word></value></line>
+        </lines>
+      </line_content></template_detail>
+    </mmreader></appmsg></msg>"""
+    pay_rec = parse_pay_record(deduct_xml, create_time=1798434600, local_id=51, server_id=10051)
+    assert pay_rec is not None
+    norm = normalize_pay_record(pay_rec)
+    assert norm is not None
+    assert norm["raw_flow"] == "expense"
+    assert norm["channel"] == "wechat_bank_card"
+    assert norm["bank_name"] == "工商银行"
+    assert norm["card_last4"] == "1234"

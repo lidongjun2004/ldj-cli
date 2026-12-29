@@ -1050,7 +1050,10 @@ def _parse_alert_timestamp(text: str, fallback_ts: int) -> int:
 
 def _detect_pay_channel(payment_method: str, title: str, fields: dict[str, str]) -> tuple[str, str, str]:
     """Return (channel, bank_name, card_last4) from WeChat Pay fields."""
-    combined = f"{payment_method} {fields.get('支付方式', '')} {fields.get('付款方式', '')} {fields.get('退款方式', '')}"
+    combined = (
+        f"{payment_method} {fields.get('支付方式', '')} {fields.get('付款方式', '')} "
+        f"{fields.get('退款方式', '')} {fields.get('扣款方式', '')} {fields.get('续费方式', '')}"
+    )
     bank = _extract_bank_name(combined)
     last4 = _extract_card_last4(combined)
     if bank or last4 or "储蓄卡" in combined or "信用卡" in combined or "支付卡" in combined:
@@ -1166,6 +1169,9 @@ def parse_bank_biz_alert(
             acct_name,
             first_data,
             topline_key,
+            fields.get("账号类型", ""),
+            fields.get("交易账号", ""),
+            fields.get("账号", ""),
             fields.get("交易卡号", ""),
             fields.get("卡号", ""),
             fields.get("账户", ""),

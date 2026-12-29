@@ -117,3 +117,75 @@ def test_moment_and_fmessage_parsers() -> None:
     assert len(entries) == 1
     assert entries[0]["text"] == "Nice to meet you"
     assert entries[0]["is_sender"] is False
+
+
+def test_parse_pay_record_auto_deduct_renewal_and_family_card() -> None:
+    # Auto-deduct voucher with header title "自定义模板" and "通过...扣款" topline
+    deduct_xml = """<msg><appmsg><title>已扣费¥8.70</title><mmreader>
+      <template_header><title>自定义模板</title><display_name>PowerBank Co</display_name></template_header>
+      <template_detail><line_content>
+        <topline><key><word>通过工商银行储蓄卡(1234)扣款</word></key><value><word>￥8.70</word></value></topline>
+        <lines>
+          <line><key><word>扣费服务</word></key><value><word>共享充电宝</word></value></line>
+          <line><key><word>扣费内容</word></key><value><word>免押租借充电宝</word></value></line>
+        </lines>
+      </line_content></template_detail>
+    </mmreader></appmsg></msg>"""
+    drec = parse_pay_record(deduct_xml, create_time=1735200300)
+    assert drec is not None
+    assert drec["direction"] == "expense"
+    assert drec["amount"] == 8.7
+    assert drec["merchant"] == "PowerBank Co"
+    assert drec["payment_method"] == "通过工商银行储蓄卡(1234)扣款"
+    assert drec["trade_desc"] == "免押租借充电宝"
+
+    # Subscription renewal voucher ("续费凭证" + "续费方式")
+    renew_xml = """<msg><appmsg><title>自动续费成功</title><mmreader>
+      <template_header><title>续费凭证</title><display_name>Video Plus</display_name></template_header>
+      <template_detail><line_content>
+        <topline><key><word>续费金额</word></key><value><word>￥15.00</word></value></topline>
+        <lines>
+          <line><key><word>续费项目</word></key><value><word>月度会员连续包月</word></value></line>
+          <line><key><word>续费方式</word></key><value><word>零钱</word></value></line>
+        </lines>
+      </line_content></template_detail>
+    </mmreader></appmsg></msg>"""
+    rrec = parse_pay_record(renew_xml, create_time=1735200400)
+    assert rrec is not None
+    assert rrec["direction"] == "expense"
+    assert rrec["amount"] == 15.0
+    assert rrec["payment_method"] == "零钱"
+    assert rrec["trade_desc"] == "月度会员连续包月"
+
+    # Family card deduction voucher ("亲属卡扣款凭证")
+    family_xml = """<msg><appmsg><title>亲属卡扣款凭证</title><mmreader>
+      <template_header><title>亲属卡扣款凭证</title><display_name></display_name></template_header>
+      <template_detail><line_content>
+        <topline><key><word>扣款金额</word></key><value><word>￥6.00</word></value></topline>
+        <lines>
+          <line><key><word>交易用户</word></key><value><word>FamilyMember</word></value></line>
+          <line><key><word>支付场景</word></key><value><word>DemoShop</word></value></line>
+          <line><key><word>支付方式</word></key><value><word>招商银行储蓄卡(5678)</word></value></line>
+        </lines>
+      </line_content></template_detail>
+    </mmreader></appmsg></msg>"""
+    frec = parse_pay_record(family_xml, create_time=1735200500)
+    assert frec is not None
+    assert frec["direction"] == "expense"
+    assert frec["amount"] == 6.0
+    assert frec["payment_method"] == "招商银行储蓄卡(5678)"
+
+    # Non-monetary pre-auth notice stays "notice"
+    preauth_xml = """<msg><appmsg><title>「先享后付」服务使用通知</title><mmreader>
+      <template_header><title>「先享后付」服务使用通知</title><display_name>微信支付分</display_name></template_header>
+      <template_detail><line_content>
+        <lines>
+          <line><key><word>服务商家</word></key><value><word>Travel Demo</word></value></line>
+          <line><key><word>付款方式</word></key><value><word>优先从零钱自动支付</word></value></line>
+        </lines>
+      </line_content></template_detail>
+    </mmreader></appmsg></msg>"""
+    prec = parse_pay_record(preauth_xml, create_time=1735200600)
+    assert prec is not None
+    assert prec["direction"] == "notice"
+    assert prec["amount"] is None

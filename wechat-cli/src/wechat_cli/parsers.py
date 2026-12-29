@@ -848,6 +848,18 @@ def parse_template_card_from_xml(root: ET.Element) -> dict[str, Any]:
     }
 
 
+_PAY_AMOUNT_LABELS: tuple[str, ...] = (
+    "付款金额",
+    "支付金额",
+    "退款金额",
+    "收款金额",
+    "扣费金额",
+    "扣款金额",
+    "续费金额",
+    "金额",
+)
+
+
 def _classify_pay_direction(title: str, topline_key: str, fields: dict[str, str]) -> str:
     combined = f"{title} {topline_key}"
     if any(w in combined for w in ("记账日报", "月报", "周报", "账单汇总")) or (
@@ -858,7 +870,9 @@ def _classify_pay_direction(title: str, topline_key: str, fields: dict[str, str]
         return "refund"
     if any(w in combined for w in ("收款", "到账", "入账", "提现成功", "返现")):
         return "income"
-    if any(w in combined for w in ("支付", "付款", "扣费", "消费", "缴费", "自动续费", "零钱通转入")):
+    if any(w in title for w in ("先享后付", "开通一项自动续费", "关闭一项自动续费")) and not topline_key:
+        return "notice"
+    if any(w in combined for w in ("支付", "付款", "扣费", "扣款", "消费", "缴费", "续费", "零钱通转入")):
         return "expense"
     return "notice"
 
@@ -881,7 +895,7 @@ def parse_pay_record(
 
     amount, currency = extract_amount(topline_val)
     if amount is None:
-        for amt_key in ("付款金额", "支付金额", "退款金额", "收款金额", "扣费金额", "金额"):
+        for amt_key in _PAY_AMOUNT_LABELS:
             if amt_key in fields:
                 amount, currency = extract_amount(fields[amt_key])
                 if amount is not None:
@@ -894,16 +908,36 @@ def parse_pay_record(
             break
     if not merchant and card["display_name"] and card["display_name"] not in ("微信支付", "记账本"):
         merchant = card["display_name"]
+    if not merchant:
+        for m_key in ("扣费服务", "扣费项目", "扣费商品", "续费项目"):
+            if fields.get(m_key):
+                merchant = fields[m_key]
+                break
 
     payment_method = ""
-    for p_key in ("支付方式", "付款方式", "退款方式", "扣款方式"):
+    for p_key in ("支付方式", "付款方式", "退款方式", "扣款方式", "续费方式"):
         if fields.get(p_key):
             payment_method = fields[p_key]
             break
-    if not payment_method and ("使用" in topline_key or "支付" in topline_key):
+    if (
+        not payment_method
+        and topline_key
+        and topline_key not in _PAY_AMOUNT_LABELS
+        and any(w in topline_key for w in ("使用", "通过", "支付", "扣款", "扣费"))
+    ):
         payment_method = topline_key
 
-    trade_desc = fields.get("商品详情") or fields.get("备注") or card["first_data"] or ""
+    trade_desc = (
+        fields.get("商品详情")
+        or fields.get("扣费内容")
+        or fields.get("扣费商品")
+        or fields.get("续费项目")
+        or fields.get("扣费服务")
+        or fields.get("支付场景")
+        or fields.get("备注")
+        or card["first_data"]
+        or ""
+    )
     direction = _classify_pay_direction(title, topline_key, fields)
 
     return {
