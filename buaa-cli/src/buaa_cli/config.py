@@ -155,11 +155,15 @@ class DualSlotSession:
         slots = [self.slot(slot_name)] if slot_name else [self.direct, self.webvpn]
         return any(c.name == "CASTGC" and bool(c.value) for s in slots for c in s)
 
+    @staticmethod
+    def _is_webvpn_ticket_cookie(cookie: CookieRecord) -> bool:
+        return (
+            cookie.name == "wengine_vpn_ticketd_buaa_edu_cn"
+            or cookie.name.startswith("wengine_vpn_ticket")
+        ) and bool(cookie.value)
+
     def has_webvpn_ticket(self) -> bool:
-        return any(
-            c.name == "wengine_vpn_ticketd_buaa_edu_cn" and bool(c.value)
-            for c in self.webvpn
-        )
+        return any(self._is_webvpn_ticket_cookie(c) for c in self.webvpn)
 
     def masked(self) -> dict[str, Any]:
         """Return safe status metadata with zero secret values."""
@@ -169,10 +173,7 @@ class DualSlotSession:
             return {
                 "cookie_count": len(items),
                 "has_castgc": any(c.name == "CASTGC" and bool(c.value) for c in items),
-                "has_webvpn_ticket": any(
-                    c.name == "wengine_vpn_ticketd_buaa_edu_cn" and bool(c.value)
-                    for c in items
-                ),
+                "has_webvpn_ticket": any(self._is_webvpn_ticket_cookie(c) for c in items),
                 "cookie_names": names,
                 "domains": domains,
             }

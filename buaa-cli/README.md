@@ -5,7 +5,7 @@
 ## 特性与边界
 
 - **双模认证（`buaa-cli auth`）**
-  - **浏览器弹窗（默认推荐）**：纯标准库调用本机 Chrome/Edge CDP，在隔离 profile 中打开 `d.buaa.edu.cn/login?cas_login=true`（或 `--direct-only` 仅开 `sso.buaa.edu.cn/login`），亲手扫码或过验证码后自动提取 `HttpOnly` 的 `CASTGC` 与 `wengine_vpn_ticketd_buaa_edu_cn`，`0600` 原子写入 `~/.config/buaa-cli/session.json`。
+  - **浏览器弹窗（默认推荐）**：纯标准库调用本机 Chrome/Edge Browser-level CDP，在隔离 profile 中打开 `sso.buaa.edu.cn/login?service=...d.buaa.edu.cn/login?cas_login=true`（或 `--direct-only` 仅开 `sso.buaa.edu.cn/login`），亲手扫码或过验证码后自动提取 `HttpOnly` 的 `CASTGC` 与 `wengine_vpn_ticketd_buaa_edu_cn`，`0600` 原子写入 `~/.config/buaa-cli/session.json`。
   - **终端无头 SSO 登录**：支持 `buaa-cli auth login --username <学号> --password-stdin [--save-credentials]`；遇到图形验证码自动停止并提示回退浏览器弹窗；可选把凭据存入 macOS Keychain 或 `0600` 本地加密文件，实现 `CASTGC` 过期后的静默续票。
 - **双槽 CookieJar 与智能路由（`--route auto|direct|webvpn`）**
   - `direct` 与 `webvpn` 会话严格隔离，避免网关 Cookie 污染直连业务。

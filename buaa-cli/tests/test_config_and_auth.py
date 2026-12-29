@@ -217,3 +217,259 @@ def test_cdp_frame_and_cookie_extraction() -> None:
     # Without VPN ticket when require_webvpn=True -> None
     assert extract_buaa_cookies([raw_cookies[0]], require_webvpn=True) is None
     assert extract_buaa_cookies([raw_cookies[0]], require_webvpn=False) is not None
+
+    # Leading-dot .d.buaa.edu.cn and wengine_vpn_ticket* variant are recognized
+    dot_cookies = [
+        {"name": "CASTGC", "value": "TGT-DOT", "domain": ".sso.buaa.edu.cn", "httpOnly": True},
+        {"name": "wengine_vpn_ticket", "value": "VPN-ALT", "domain": ".d.buaa.edu.cn", "httpOnly": True},
+    ]
+    sess_dot = extract_buaa_cookies(dot_cookies, require_webvpn=True)
+    assert sess_dot is not None
+    assert sess_dot.has_castgc("direct")
+    assert sess_dot.has_webvpn_ticket()
+
+
+def test_websocket_broken_pipe_and_reset_raise_ws_closed_error() -> None:
+    from buaa_cli.auth import LoopbackWebSocket, WebSocketClosedError, WSFrameReader
+
+    class _BrokenSendSock:
+        def sendall(self, _data: bytes) -> None:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def close(self) -> None:
+            pass
+
+    ws = LoopbackWebSocket("ws://127.0.0.1:9222/devtools/browser/test")
+    ws._sock = _BrokenSendSock()
+    with pytest.raises(WebSocketClosedError):
+        ws.send_text('{"id":1,"method":"Storage.getCookies"}')
+
+    class _ResetRecvSock:
+        def recv(self, _n: int) -> bytes:
+            raise ConnectionResetError(54, "Connection reset by peer")
+
+    reader = WSFrameReader(_ResetRecvSock())
+    with pytest.raises(WebSocketClosedError):
+        reader.read_exact(2)
+
+
+def test_fetch_cdp_cookies_only_falls_back_on_protocol_error() -> None:
+    from buaa_cli.auth import CDPError, WebSocketClosedError, _fetch_cdp_cookies
+
+    calls: list[str] = []
+
+    class _FallbackCDP:
+        def call(self, method: str, params: dict | None = None) -> dict:
+            calls.append(method)
+            if method == "Storage.getCookies":
+                raise CDPError("method not found")
+            return {"cookies": [{"name": "CASTGC", "value": "TGT-OK", "domain": "sso.buaa.edu.cn"}]}
+
+    res = _fetch_cdp_cookies(_FallbackCDP())  # type: ignore[arg-type]
+    assert calls == ["Storage.getCookies", "Network.getAllCookies"]
+    assert len(res) == 1
+
+    calls2: list[str] = []
+
+    class _DeadSocketCDP:
+        def call(self, method: str, params: dict | None = None) -> dict:
+            calls2.append(method)
+            raise WebSocketClosedError("broken pipe")
+
+    with pytest.raises(WebSocketClosedError):
+        _fetch_cdp_cookies(_DeadSocketCDP())  # type: ignore[arg-type]
+    # Must NOT retry on a dead socket
+    assert calls2 == ["Storage.getCookies"]
+
+
+def test_browser_cdp_login_prefers_browser_ws_reconnects_and_masks_progress(
+    tmp_store: ConfigStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from buaa_cli import auth as auth_mod
+
+    launched_args: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self._rc: int | None = None
+
+        def poll(self) -> int | None:
+            return self._rc
+
+        def terminate(self) -> None:
+            self._rc = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            self._rc = 0
+            return 0
+
+        def kill(self) -> None:
+            self._rc = -9
+
+    def _fake_popen(args: list[str], **_kw: object) -> _FakeProc:
+        launched_args.append(args)
+        return _FakeProc()
+
+    connected_urls: list[str] = []
+
+    class _FakeWS:
+        def __init__(self, url: str, *, timeout: float = 10.0) -> None:
+            self.url = url
+            self.closed = False
+
+        def connect(self) -> None:
+            connected_urls.append(self.url)
+
+        def close(self) -> None:
+            self.closed = True
+
+    cookie_stages: list[object] = [
+        # Poll 1: initial page on SSO, no cookies yet
+        [],
+        # Poll 2: transient disconnect during navigation -> triggers reconnect
+        auth_mod.WebSocketClosedError("navigation reset"),
+        # Poll 3 (after reconnect): CASTGC arrives first
+        [{"name": "CASTGC", "value": "TGT-SUPER-SECRET", "domain": "sso.buaa.edu.cn", "httpOnly": True}],
+        # Poll 4: redirected to d.buaa.edu.cn and WebVPN ticket issued
+        [
+            {"name": "CASTGC", "value": "TGT-SUPER-SECRET", "domain": "sso.buaa.edu.cn", "httpOnly": True},
+            {"name": "wengine_vpn_ticketd_buaa_edu_cn", "value": "VPN-SUPER-SECRET", "domain": ".d.buaa.edu.cn", "httpOnly": True},
+        ],
+    ]
+    stage_idx = {"i": 0}
+
+    def _fake_fetch(_cdp: object) -> list[dict]:
+        idx = min(stage_idx["i"], len(cookie_stages) - 1)
+        stage_idx["i"] += 1
+        item = cookie_stages[idx]
+        if isinstance(item, Exception):
+            raise item
+        return item  # type: ignore[return-value]
+
+    monkeypatch.setattr(auth_mod, "detect_browser", lambda _b=None: "/fake/chrome")
+    monkeypatch.setattr(auth_mod, "_allocate_port", lambda: 19222)
+    monkeypatch.setattr(auth_mod.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(auth_mod, "_get_browser_ws_url", lambda _p: "ws://127.0.0.1:19222/devtools/browser/abc")
+    monkeypatch.setattr(
+        auth_mod,
+        "_list_page_targets",
+        lambda _p: [{"type": "page", "url": "https://d.buaa.edu.cn/", "webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/1"}],
+    )
+    monkeypatch.setattr(auth_mod, "LoopbackWebSocket", _FakeWS)
+    monkeypatch.setattr(auth_mod, "_fetch_cdp_cookies", _fake_fetch)
+
+    messages: list[str] = []
+    res = auth_mod.browser_cdp_login(
+        store=tmp_store,
+        profile_dir=tmp_path / "profile",
+        direct_only=False,
+        timeout=10.0,
+        poll_interval=0.01,
+        progress=messages.append,
+    )
+    assert res["authenticated"] is True
+    assert res["has_castgc"] is True
+    assert res["has_webvpn_ticket"] is True
+    # Started at SSO with WebVPN service URL, not d.buaa.edu.cn/login
+    assert launched_args[0][-1] == auth_mod.SSO_WEBVPN_LOGIN_URL
+    # Connected to browser-level WS and reconnected once after transient disconnect
+    assert connected_urls == [
+        "ws://127.0.0.1:19222/devtools/browser/abc",
+        "ws://127.0.0.1:19222/devtools/browser/abc",
+    ]
+    # Progress messages must never leak secrets
+    joined_progress = "\n".join(messages)
+    assert "TGT-SUPER-SECRET" not in joined_progress
+    assert "VPN-SUPER-SECRET" not in joined_progress
+    assert "CASTGC" in joined_progress
+
+
+def test_browser_cdp_login_graceful_window_close_and_save_on_exit(
+    tmp_store: ConfigStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from buaa_cli import auth as auth_mod
+    from buaa_cli.errors import BrowserLoginError
+
+    class _AliveProc:
+        def __init__(self) -> None:
+            self._rc: int | None = None
+
+        def poll(self) -> int | None:
+            return self._rc
+
+        def terminate(self) -> None:
+            self._rc = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            self._rc = 0
+            return 0
+
+        def kill(self) -> None:
+            self._rc = -9
+
+    class _FakeWS:
+        def __init__(self, url: str, *, timeout: float = 10.0) -> None:
+            self.url = url
+
+        def connect(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    # Scenario 1: macOS window closed before login completes (proc alive, page targets become empty)
+    page_calls = {"n": 0}
+
+    def _pages_then_closed(_p: int) -> list[dict]:
+        page_calls["n"] += 1
+        if page_calls["n"] <= 2:
+            return [{"type": "page", "url": "https://sso.buaa.edu.cn/login"}]
+        return []
+
+    monkeypatch.setattr(auth_mod, "detect_browser", lambda _b=None: "/fake/chrome")
+    monkeypatch.setattr(auth_mod, "_allocate_port", lambda: 19223)
+    monkeypatch.setattr(auth_mod.subprocess, "Popen", lambda *a, **kw: _AliveProc())
+    monkeypatch.setattr(auth_mod, "_get_browser_ws_url", lambda _p: "ws://127.0.0.1:19223/devtools/browser/xyz")
+    monkeypatch.setattr(auth_mod, "_list_page_targets", _pages_then_closed)
+    monkeypatch.setattr(auth_mod, "LoopbackWebSocket", _FakeWS)
+    monkeypatch.setattr(auth_mod, "_fetch_cdp_cookies", lambda _cdp: [])
+
+    with pytest.raises(BrowserLoginError) as exc_info:
+        auth_mod.browser_cdp_login(
+            store=tmp_store,
+            profile_dir=tmp_path / "p1",
+            timeout=5.0,
+            poll_interval=0.01,
+        )
+    assert "窗口已关闭" in str(exc_info.value)
+
+    # Scenario 2: CASTGC captured, then user closes browser before WebVPN finishes -> still saves session
+    calls2 = {"n": 0}
+
+    def _pages_then_closed_2(_p: int) -> list[dict]:
+        calls2["n"] += 1
+        if calls2["n"] <= 2:
+            return [{"type": "page", "url": "https://sso.buaa.edu.cn/login"}]
+        return []
+
+    monkeypatch.setattr(auth_mod, "_list_page_targets", _pages_then_closed_2)
+    monkeypatch.setattr(
+        auth_mod,
+        "_fetch_cdp_cookies",
+        lambda _cdp: [{"name": "CASTGC", "value": "TGT-SAVED-ON-CLOSE", "domain": "sso.buaa.edu.cn", "httpOnly": True}],
+    )
+    monkeypatch.setattr(auth_mod, "_activate_webvpn_with_castgc", lambda _s, _sess: False)
+
+    res2 = auth_mod.browser_cdp_login(
+        store=tmp_store,
+        profile_dir=tmp_path / "p2",
+        timeout=5.0,
+        poll_interval=0.01,
+    )
+    assert res2["authenticated"] is True
+    assert res2["has_castgc"] is True
+    assert tmp_store.load_session().has_castgc() is True

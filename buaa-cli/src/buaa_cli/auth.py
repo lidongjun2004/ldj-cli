@@ -68,8 +68,26 @@ SHUTDOWN_TIMEOUT = 5.0
 
 CASTGC_COOKIE = "CASTGC"
 WEBVPN_TICKET_COOKIE = "wengine_vpn_ticketd_buaa_edu_cn"
+WEBVPN_TICKET_PREFIX = "wengine_vpn_ticket"
 ALLOWED_COOKIE_SUFFIX = ".buaa.edu.cn"
 EXCLUDED_COOKIE_HOSTS = frozenset({"iclass.buaa.edu.cn"})
+
+# Open CAS SSO directly with WebVPN as the service target so the browser first
+# sets HttpOnly CASTGC on sso.buaa.edu.cn and then redirects back to
+# d.buaa.edu.cn/login?cas_login=true&ticket=... to activate WebVPN in one flow.
+SSO_WEBVPN_LOGIN_URL = (
+    f"{SSO_LOGIN_URL}?service={urllib.parse.quote(WEBVPN_LOGIN_URL, safe='')}"
+)
+WEBVPN_GRACE_SECONDS = 8.0
+PROGRESS_HEARTBEAT_SECONDS = 10.0
+
+
+class CDPError(BrowserLoginError):
+    """A DevTools method returned a protocol-level error payload."""
+
+
+class WebSocketClosedError(BrowserLoginError):
+    """The underlying loopback WebSocket disconnected or hit a socket error."""
 
 MAC_BROWSER_PATHS = (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -332,9 +350,12 @@ class WSFrameReader:
         self._buf = bytearray()
 
     def _fill(self) -> None:
-        chunk = self._sock.recv(65536)
+        try:
+            chunk = self._sock.recv(65536)
+        except OSError as exc:
+            raise WebSocketClosedError(f"本机调试连接读取失败：{exc}") from exc
         if not chunk:
-            raise BrowserLoginError("本机调试连接被对端关闭。")
+            raise WebSocketClosedError("本机调试连接被对端关闭。")
         self._buf += chunk
 
     def read_exact(self, size: int) -> bytes:
@@ -431,19 +452,28 @@ class LoopbackWebSocket:
 
     def send_text(self, text: str) -> None:
         if self._sock is None:
-            raise BrowserLoginError("WebSocket 尚未连接。")
-        self._sock.sendall(encode_ws_frame(text.encode("utf-8"), mask=os.urandom(4)))
+            raise WebSocketClosedError("WebSocket 尚未连接。")
+        try:
+            self._sock.sendall(encode_ws_frame(text.encode("utf-8"), mask=os.urandom(4)))
+        except OSError as exc:
+            self.close()
+            raise WebSocketClosedError(f"本机调试连接已断开（发送失败）：{exc}") from exc
 
     def recv_text(self) -> str:
-        if self._reader is None:
-            raise BrowserLoginError("WebSocket 尚未连接。")
+        if self._reader is None or self._sock is None:
+            raise WebSocketClosedError("WebSocket 尚未连接。")
         chunks: list[bytes] = []
         while True:
             frame = self._reader.read_frame()
             if frame.opcode == OPCODE_CLOSE:
-                raise BrowserLoginError("调试连接已关闭。")
+                self.close()
+                raise WebSocketClosedError("调试连接已关闭。")
             if frame.opcode == OPCODE_PING:
-                self._sock.sendall(encode_ws_frame(frame.payload, opcode=OPCODE_PONG, mask=os.urandom(4)))
+                try:
+                    self._sock.sendall(encode_ws_frame(frame.payload, opcode=OPCODE_PONG, mask=os.urandom(4)))
+                except OSError as exc:
+                    self.close()
+                    raise WebSocketClosedError(f"本机调试连接响应心跳失败：{exc}") from exc
                 continue
             if frame.opcode == OPCODE_PONG:
                 continue
@@ -458,6 +488,7 @@ class LoopbackWebSocket:
             except OSError:
                 pass
             self._sock = None
+        self._reader = None
 
 
 class CDPSession:
@@ -472,11 +503,15 @@ class CDPSession:
         req_id = self._next_id
         self._ws.send_text(json.dumps({"id": req_id, "method": method, "params": params or {}}))
         while True:
-            msg = json.loads(self._ws.recv_text())
-            if msg.get("id") != req_id:
+            raw = self._ws.recv_text()
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise BrowserLoginError(f"调试端口返回了非 JSON 消息：{exc}") from exc
+            if not isinstance(msg, dict) or msg.get("id") != req_id:
                 continue
             if "error" in msg:
-                raise BrowserLoginError(f"CDP {method} 失败：{msg['error']}")
+                raise CDPError(f"CDP {method} 失败：{msg['error']}")
             result = msg.get("result")
             return result if isinstance(result, dict) else {}
 
@@ -508,6 +543,10 @@ def detect_browser(explicit: str | None = None) -> str:
         "未找到 Chrome / Edge / Brave / Chromium 浏览器。",
         hint="请安装 Chrome/Edge，或使用 --username/--password-stdin 进行无头 SSO 登录。",
     )
+
+
+def _is_webvpn_ticket_name(name: str) -> bool:
+    return name == WEBVPN_TICKET_COOKIE or name.startswith(WEBVPN_TICKET_PREFIX)
 
 
 def extract_buaa_cookies(
@@ -552,7 +591,7 @@ def extract_buaa_cookies(
             direct_recs.append(rec)
             webvpn_recs.append(CookieRecord(**rec.to_dict()))
         elif host == "d.buaa.edu.cn":
-            if name == WEBVPN_TICKET_COOKIE and value:
+            if _is_webvpn_ticket_name(name) and value:
                 has_vpn = True
             webvpn_recs.append(rec)
         else:
@@ -577,14 +616,132 @@ def _allocate_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _http_get_json(url: str) -> Any:
+    req = urllib.request.Request(url)
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _get_browser_ws_url(port: int) -> str | None:
+    """Fetch the browser-level WebSocket debugger URL from /json/version."""
+    try:
+        data = _http_get_json(f"http://{LOOPBACK_HOST}:{port}/json/version")
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+        return None
+    if isinstance(data, dict) and data.get("webSocketDebuggerUrl"):
+        return str(data["webSocketDebuggerUrl"])
+    return None
+
+
 def _list_cdp_targets(port: int) -> list[dict[str, Any]]:
     try:
-        req = urllib.request.Request(f"http://{LOOPBACK_HOST}:{port}/json/list")
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        data = _http_get_json(f"http://{LOOPBACK_HOST}:{port}/json/list")
         return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
         return []
+
+
+def _list_page_targets(port: int) -> list[dict[str, Any]]:
+    return [t for t in _list_cdp_targets(port) if t.get("type") == "page"]
+
+
+def _resolve_cdp_ws_url(port: int) -> tuple[str | None, bool]:
+    """Return (ws_url, is_browser_level). Prefer browser-level WS to survive cross-site navigation."""
+    browser_ws = _get_browser_ws_url(port)
+    if browser_ws:
+        return browser_ws, True
+    for t in _list_page_targets(port):
+        if t.get("webSocketDebuggerUrl"):
+            return str(t["webSocketDebuggerUrl"]), False
+    return None, False
+
+
+def _fetch_cdp_cookies(cdp: CDPSession) -> list[dict[str, Any]]:
+    """Fetch all cookies from CDP; only fall back on protocol-level CDPError."""
+    methods = ("Storage.getCookies", "Network.getAllCookies", "Network.getCookies")
+    last_err: CDPError | None = None
+    for method in methods:
+        try:
+            res = cdp.call(method)
+        except CDPError as exc:
+            last_err = exc
+            continue
+        cookies = res.get("cookies", [])
+        return [c for c in cookies if isinstance(c, dict)] if isinstance(cookies, list) else []
+    if last_err is not None:
+        raise last_err
+    return []
+
+
+def _extract_vpn_ticket_value(raw_cookies: list[dict[str, Any]]) -> str | None:
+    for item in raw_cookies:
+        if not isinstance(item, dict):
+            continue
+        host = str(item.get("domain") or "").strip().lower().lstrip(".")
+        name = str(item.get("name") or "").strip()
+        value = str(item.get("value") or "")
+        if host == "d.buaa.edu.cn" and _is_webvpn_ticket_name(name) and value:
+            return value
+    return None
+
+
+def _is_webvpn_portal_page(page_targets: list[dict[str, Any]]) -> bool:
+    """Return True if any open page has landed on d.buaa.edu.cn outside /login."""
+    for target in page_targets:
+        raw_url = str(target.get("url") or "")
+        if not raw_url:
+            continue
+        parsed = urllib.parse.urlsplit(raw_url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or "/"
+        if host == "d.buaa.edu.cn" and not path.startswith("/login") and "/login" not in path:
+            return True
+    return False
+
+
+def _summarize_poll_state(
+    raw_cookies: list[dict[str, Any]],
+    page_targets: list[dict[str, Any]],
+) -> str:
+    """Build a secret-free status summary for terminal progress updates."""
+    hosts: list[str] = []
+    for t in page_targets:
+        raw_url = str(t.get("url") or "")
+        if raw_url.startswith(("http://", "https://")):
+            h = (urllib.parse.urlsplit(raw_url).hostname or "").lower()
+            if h and h not in hosts:
+                hosts.append(h)
+    has_castgc = any(
+        isinstance(c, dict)
+        and str(c.get("name") or "").strip() == CASTGC_COOKIE
+        and bool(c.get("value"))
+        and (
+            str(c.get("domain") or "").strip().lower().lstrip(".") == "buaa.edu.cn"
+            or str(c.get("domain") or "").strip().lower().lstrip(".").endswith(ALLOWED_COOKIE_SUFFIX)
+        )
+        for c in raw_cookies
+    )
+    has_vpn = _extract_vpn_ticket_value(raw_cookies) is not None
+    tickets: list[str] = []
+    if has_castgc:
+        tickets.append("CASTGC")
+    if has_vpn:
+        tickets.append("WebVPN")
+    host_text = ", ".join(hosts[:2]) if hosts else "加载中"
+    ticket_text = "+".join(tickets) if tickets else "无"
+    return f"页面：{host_text} | 已捕获票据：{ticket_text}"
+
+
+def _activate_webvpn_with_castgc(store: ConfigStore, session: DualSlotSession) -> bool:
+    """Exchange an already-captured CASTGC for a WebVPN ticket via BuaaTransport."""
+    if not session.has_castgc():
+        return False
+    try:
+        tr = BuaaTransport(store=store, session=session, route="webvpn", timeout=15.0)
+        tr.request("GET", WEBVPN_LOGIN_URL, route="webvpn", follow_redirects=True)
+        return tr.session.has_webvpn_ticket()
+    except Exception:
+        return False
 
 
 def _close_process(proc: subprocess.Popen[bytes] | None) -> None:
@@ -624,7 +781,7 @@ def browser_cdp_login(
     os.chmod(profile, DIR_MODE)
 
     port = _allocate_port()
-    start_url = SSO_LOGIN_URL if direct_only else WEBVPN_LOGIN_URL
+    start_url = SSO_LOGIN_URL if direct_only else SSO_WEBVPN_LOGIN_URL
 
     say(f"正在启动浏览器：{browser_path}")
     args = [
@@ -650,53 +807,206 @@ def browser_cdp_login(
     say(f"请在弹出的北航官方页面完成登录（扫码或账密）：{start_url}")
 
     ws: LoopbackWebSocket | None = None
+    cdp: CDPSession | None = None
     captured: DualSlotSession | None = None
-    try:
-        # Wait for page target
-        ws_url: str | None = None
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                raise BrowserLoginError("浏览器在完成登录前已关闭。", hint="请重新执行 buaa-cli auth login。")
-            for t in _list_cdp_targets(port):
-                if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                    ws_url = str(t["webSocketDebuggerUrl"])
-                    break
-            if ws_url:
-                break
-            time.sleep(poll_interval)
+    best_castgc_session: DualSlotSession | None = None
+    castgc_seen_at: float | None = None
+    initial_vpn_ticket: str | None = None
+    initial_cookie_sampled = False
+    saw_page_target = False
+    empty_page_polls = 0
+    last_status_summary = ""
+    last_status_at = started
+
+    def _connect_cdp() -> tuple[LoopbackWebSocket, CDPSession, bool]:
+        ws_url, is_browser = _resolve_cdp_ws_url(port)
         if not ws_url:
-            raise BrowserLoginError(f"浏览器未在端口 {port} 暴露 DevTools 页面。")
+            raise WebSocketClosedError(f"调试端口 {port} 当前不可达。")
+        sock_ws = LoopbackWebSocket(ws_url)
+        sock_ws.connect()
+        return sock_ws, CDPSession(sock_ws), is_browser
 
-        ws = LoopbackWebSocket(ws_url)
-        ws.connect()
-        cdp = CDPSession(ws)
+    def _try_final_harvest() -> DualSlotSession | None:
+        nonlocal captured
+        if captured is not None:
+            return captured
+        if best_castgc_session is not None:
+            if not direct_only and not best_castgc_session.has_webvpn_ticket():
+                _activate_webvpn_with_castgc(store, best_castgc_session)
+            return best_castgc_session
+        # Last-chance browser-level cookie pull (e.g. user closed tab right after login on macOS)
+        browser_ws = _get_browser_ws_url(port)
+        if not browser_ws:
+            return None
+        tmp_ws: LoopbackWebSocket | None = None
+        try:
+            tmp_ws = LoopbackWebSocket(browser_ws, timeout=3.0)
+            tmp_ws.connect()
+            final_cookies = _fetch_cdp_cookies(CDPSession(tmp_ws))
+            sess = extract_buaa_cookies(final_cookies, require_webvpn=not direct_only)
+            if sess is not None:
+                return sess
+            castgc_only = extract_buaa_cookies(final_cookies, require_webvpn=False)
+            if castgc_only is not None:
+                if not direct_only:
+                    _activate_webvpn_with_castgc(store, castgc_only)
+                return castgc_only
+        except (BrowserLoginError, OSError):
+            return None
+        finally:
+            if tmp_ws is not None:
+                tmp_ws.close()
+        return None
+
+    try:
+        # Wait for DevTools endpoint (prefer browser-level WS)
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise BrowserLoginError(
+                    "浏览器在完成登录前已关闭。",
+                    hint="请重新执行 `buaa-cli auth login`，在终端提示保存成功前不要关闭窗口。",
+                )
+            pages = _list_page_targets(port)
+            if pages:
+                saw_page_target = True
+            ws_url, _is_browser = _resolve_cdp_ws_url(port)
+            if ws_url:
+                try:
+                    ws = LoopbackWebSocket(ws_url)
+                    ws.connect()
+                    cdp = CDPSession(ws)
+                    break
+                except BrowserLoginError:
+                    if ws is not None:
+                        ws.close()
+                        ws = None
+            time.sleep(poll_interval)
+
+        if cdp is None:
+            raise BrowserLoginError(
+                f"浏览器未在端口 {port} 暴露 DevTools 调试接口。",
+                hint="请确认没有残留的同名 Chrome 进程占用该配置目录，然后重试 `buaa-cli auth login`。",
+            )
 
         while time.monotonic() < deadline:
             if proc.poll() is not None:
-                raise BrowserLoginError("浏览器在登录完成前已关闭。", hint="请重新执行 buaa-cli auth login。")
-            try:
-                res = cdp.call("Storage.getCookies")
-            except BrowserLoginError:
-                res = cdp.call("Network.getAllCookies")
-            cookies = res.get("cookies", [])
-            if isinstance(cookies, list):
-                captured = extract_buaa_cookies(cookies, require_webvpn=not direct_only)
+                captured = _try_final_harvest()
                 if captured is not None:
                     break
+                raise BrowserLoginError(
+                    "浏览器登录窗口已关闭，未检测到已完成的北航统一身份认证。",
+                    hint="请重新执行 `buaa-cli auth login`，完成登录后等待终端自动关闭浏览器。",
+                )
+
+            pages = _list_page_targets(port)
+            if pages:
+                saw_page_target = True
+                empty_page_polls = 0
+            elif saw_page_target:
+                # On macOS closing the last Chrome window keeps the process alive with 0 page targets.
+                empty_page_polls += 1
+                if empty_page_polls >= 2:
+                    captured = _try_final_harvest()
+                    if captured is not None:
+                        break
+                    raise BrowserLoginError(
+                        "浏览器登录窗口已关闭，尚未完成北航统一身份认证。",
+                        hint="请重新执行 `buaa-cli auth login`，在终端提示保存成功前不要关闭窗口。",
+                    )
+
+            try:
+                cookies = _fetch_cdp_cookies(cdp)
+            except WebSocketClosedError:
+                if ws is not None:
+                    ws.close()
+                    ws = None
+                cdp = None
+                if proc.poll() is not None:
+                    captured = _try_final_harvest()
+                    if captured is not None:
+                        break
+                    raise BrowserLoginError(
+                        "浏览器在登录完成前已关闭。",
+                        hint="请重新执行 `buaa-cli auth login`。",
+                    ) from None
+                # Reconnect once (handles cross-origin renderer swap on page-level fallback)
+                try:
+                    ws, cdp, _ = _connect_cdp()
+                    cookies = _fetch_cdp_cookies(cdp)
+                except BrowserLoginError:
+                    captured = _try_final_harvest()
+                    if captured is not None:
+                        break
+                    if not _list_page_targets(port):
+                        raise BrowserLoginError(
+                            "浏览器登录窗口已关闭，未完成北航认证。",
+                            hint="请重新执行 `buaa-cli auth login`，完成登录后等待终端自动关闭浏览器。",
+                        ) from None
+                    time.sleep(poll_interval)
+                    continue
+            except BrowserLoginError:
+                # Non-fatal transient CDP error while page is navigating
+                time.sleep(poll_interval)
+                continue
+
+            if not initial_cookie_sampled:
+                initial_vpn_ticket = _extract_vpn_ticket_value(cookies)
+                initial_cookie_sampled = True
+
+            now = time.monotonic()
+            summary = _summarize_poll_state(cookies, pages)
+            if summary != last_status_summary or (now - last_status_at) >= PROGRESS_HEARTBEAT_SECONDS:
+                say(f"等待登录（{summary}）")
+                last_status_summary = summary
+                last_status_at = now
+
+            castgc_session = extract_buaa_cookies(cookies, require_webvpn=False)
+            if castgc_session is not None:
+                best_castgc_session = castgc_session
+                if direct_only:
+                    captured = castgc_session
+                    break
+
+                full_session = extract_buaa_cookies(cookies, require_webvpn=True)
+                cur_vpn_ticket = _extract_vpn_ticket_value(cookies)
+                vpn_is_fresh = bool(cur_vpn_ticket) and (
+                    cur_vpn_ticket != initial_vpn_ticket or _is_webvpn_portal_page(pages)
+                )
+                if full_session is not None and vpn_is_fresh:
+                    captured = full_session
+                    break
+
+                if castgc_seen_at is None:
+                    castgc_seen_at = now
+                    say("已检测到北航统一认证会话（CASTGC），正在等待 WebVPN 票据激活…")
+                elif (now - castgc_seen_at) >= WEBVPN_GRACE_SECONDS:
+                    say("WebVPN 页面跳转超时，正在使用 CASTGC 后台激活 WebVPN 票据…")
+                    _activate_webvpn_with_castgc(store, castgc_session)
+                    captured = castgc_session
+                    break
+
             time.sleep(poll_interval)
 
         if captured is None:
-            raise LoginTimeoutError(
-                "等待登录超时：未检测到 CASTGC 会话 Cookie。",
-                hint="请重新运行 buaa-cli auth login 并在窗口中完成认证。",
-            )
+            if best_castgc_session is not None:
+                if not direct_only and not best_castgc_session.has_webvpn_ticket():
+                    _activate_webvpn_with_castgc(store, best_castgc_session)
+                captured = best_castgc_session
+            else:
+                raise LoginTimeoutError(
+                    "等待登录超时：未检测到 CASTGC 会话 Cookie。",
+                    hint="请重新运行 `buaa-cli auth login` 并在弹出的统一身份认证页面完成登录。",
+                )
     finally:
         if ws is not None:
             ws.close()
         _close_process(proc)
 
     session_file = store.save_session(captured)
-    say("已安全捕获北航会话 Cookie（0600 原子落盘）。")
+    say(
+        f"已安全捕获北航会话 Cookie（0600 原子落盘 | "
+        f"CASTGC: {captured.has_castgc()} | WebVPN: {captured.has_webvpn_ticket()}）。"
+    )
 
     return {
         "authenticated": True,
