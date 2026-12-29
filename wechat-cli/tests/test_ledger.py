@@ -692,6 +692,9 @@ def test_v2_final_taxonomy_12_expenses_6_incomes_interest_exclusion_and_tags(tmp
         ("校园图文打印店", "办公学习", ["打印"]),
         ("优衣库官方旗舰店", "服饰", ["优衣库"]),
         ("海乐生活洗衣服", "日用", ["洗衣服"]),
+        ("智慧笑联自助洗衣", "日用", ["洗衣服"]),
+        ("某某笑联科技有限公司", "日用", ["洗衣服"]),
+        ("U净洗衣服务", "日用", ["洗衣服"]),
         ("专业洗鞋护理店", "日用", ["洗鞋"]),
     ]
     for merchant, expected_cat, expected_tags in expense_cases:
