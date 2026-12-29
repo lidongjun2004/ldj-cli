@@ -52,23 +52,29 @@ def _cgyy_signed_headers(
 
 
 def _activate_cgyy(transport: BuaaTransport) -> str:
-    transport.cas_activate(CGYY_SSO_ENTRY)
-    sso_token = transport.get_cookie("sso_buaa_zhjs_token", route="direct", domain_contains="buaa.edu.cn")
-    if not sso_token:
-        sso_token = transport.get_cookie("sso_buaa_zhjs_token", route="webvpn", domain_contains="buaa.edu.cn")
-    if not sso_token:
-        raise AuthExpiredError("场馆系统未下发 sso_buaa_zhjs_token Cookie。")
+    last_payload: Any = None
+    for attempt in range(2):
+        transport.cas_activate(CGYY_SSO_ENTRY)
+        sso_token = transport.get_cookie("sso_buaa_zhjs_token", route="direct", domain_contains="buaa.edu.cn")
+        if not sso_token:
+            sso_token = transport.get_cookie("sso_buaa_zhjs_token", route="webvpn", domain_contains="buaa.edu.cn")
+        if not sso_token:
+            raise AuthExpiredError("场馆系统未下发 sso_buaa_zhjs_token Cookie。")
 
-    path = "/api/login"
-    hdrs = _cgyy_signed_headers(path, {}, sso_token=sso_token)
-    resp = transport.request("POST", f"{CGYY_SERVER}{path}", form={}, headers=hdrs)
-    payload = resp.json()
-    if not isinstance(payload, dict) or payload.get("code") != 200:
-        raise ApiError(f"场馆业务登录失败：{payload}")
-    token = str(((payload.get("data") or {}).get("token") or {}).get("access_token") or "")
-    if not token:
-        raise AuthExpiredError("场馆登录未返回 access_token。")
-    return token
+        path = "/api/login"
+        hdrs = _cgyy_signed_headers(path, {}, sso_token=sso_token)
+        resp = transport.request("POST", f"{CGYY_SERVER}{path}", form={}, headers=hdrs)
+        payload = resp.json()
+        if isinstance(payload, dict) and payload.get("code") == 200:
+            token = str(((payload.get("data") or {}).get("token") or {}).get("access_token") or "")
+            if not token:
+                raise AuthExpiredError("场馆登录未返回 access_token。")
+            return token
+        last_payload = payload
+        if attempt == 0 and isinstance(payload, dict) and payload.get("code") == 500:
+            continue
+        break
+    raise ApiError(f"场馆业务登录失败：{last_payload}")
 
 
 def _cgyy_get(transport: BuaaTransport, path: str, params: dict[str, Any], *, token: str) -> Any:

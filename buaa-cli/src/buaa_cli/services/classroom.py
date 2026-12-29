@@ -127,8 +127,8 @@ def search_classroom(
     merged: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    def _collect(url: str, params: dict[str, Any]) -> None:
-        resp = transport.request("GET", url, params=params, headers=headers)
+    def _collect(url: str, params: dict[str, Any], *, timeout: float | None = None) -> None:
+        resp = transport.request("GET", url, params=params, headers=headers, timeout=timeout)
         if resp.status != 200:
             return
         payload = resp.json()
@@ -178,12 +178,12 @@ def search_classroom(
 
     first_err: Exception | None = None
     try:
-        _collect(YJAPI_SEARCH_URL, base_params)
+        _collect(YJAPI_SEARCH_URL, base_params, timeout=min(transport.timeout, 8.0))
     except Exception as exc:
         first_err = exc
     if not merged:
         try:
-            _collect(LIVE_SEARCH_URL, base_params)
+            _collect(LIVE_SEARCH_URL, base_params, timeout=min(transport.timeout, 10.0))
         except Exception:
             if first_err is not None:
                 raise first_err from None
@@ -314,6 +314,16 @@ def fetch_classroom_transcript(
         params={"course_id": course_id, "sub_id": sub_id},
         headers=_msa_headers(jwt),
     )
+    if resp.status in (403, 404) or not resp.body.strip():
+        return {
+            "course_id": course_id,
+            "sub_id": sub_id,
+            "segment_count": 0,
+            "markdown": "",
+            "saved_to": None,
+            "note": f"该课次暂无官方转写或当前无权访问（HTTP {resp.status}）。",
+            "verification": "live-verified",
+        }
     payload = resp.json()
     raw_list = payload.get("list") or payload.get("data") or [] if isinstance(payload, dict) else []
     segments = [s for s in raw_list if isinstance(s, dict)]
@@ -438,6 +448,20 @@ def fetch_classroom_ppt(
         params={"course_id": course_id, "sub_id": sub_id},
         headers=_msa_headers(jwt),
     )
+    if resp.status in (403, 404) or not resp.body.strip():
+        return {
+            "course_id": course_id,
+            "sub_id": sub_id,
+            "timeline_count": 0,
+            "kept_count": 0,
+            "removed_indices": [],
+            "dedup_mode": "none",
+            "saved_files": [],
+            "pptx_path": None,
+            "timeline": [],
+            "warnings": [f"该课次暂无课堂 PPT 或当前无权访问（HTTP {resp.status}）。"],
+            "verification": "live-verified",
+        }
     payload = resp.json()
     raw_slides = payload.get("list") or payload.get("data") or [] if isinstance(payload, dict) else []
     timeline: list[dict[str, Any]] = []

@@ -236,13 +236,42 @@ def _cmd_auth_logout(args: argparse.Namespace, store: ConfigStore, _tr: BuaaTran
 
 def _cmd_digest(args: argparse.Namespace, store: ConfigStore, tr: BuaaTransport) -> CommandResult:
     data = digest.run_digest(tr, store, include_intranet=not bool(args.no_intranet))
+    secs = data.get("sections") or {}
     lines = [f"BUAA 每日校园摘要 ({data['today']})"]
     if data["alerts"]:
         lines.append("重点提醒：")
         for a in data["alerts"]:
             lines.append(f"  - {a}")
     else:
-        lines.append("暂无紧急待办预警。")
+        lines.append("重点提醒：暂无紧急待办预警。")
+
+    summary_rows: list[list[Any]] = []
+    if isinstance(secs.get("schedule_today"), dict) and secs["schedule_today"].get("available", True):
+        summary_rows.append(["今日课表", f"{secs['schedule_today'].get('count', 0)} 节"])
+    if isinstance(secs.get("schedule_tomorrow"), dict) and secs["schedule_tomorrow"].get("available", True):
+        summary_rows.append(["明日课表", f"{secs['schedule_tomorrow'].get('count', 0)} 节"])
+    if isinstance(secs.get("exams"), dict) and secs["exams"].get("available", True):
+        summary_rows.append(["近期考试", f"{secs['exams'].get('count', 0)} 门"])
+    if isinstance(secs.get("spoc_pending"), dict) and secs["spoc_pending"].get("available", True):
+        summary_rows.append(["SPOC 待交作业", f"{secs['spoc_pending'].get('pending_count', 0)} 项"])
+    if isinstance(secs.get("judge_pending"), dict) and secs["judge_pending"].get("available", True):
+        summary_rows.append(["希冀作业", f"{secs['judge_pending'].get('count', 0)} 项"])
+    if isinstance(secs.get("evaluation"), dict) and secs["evaluation"].get("available", True):
+        ev = secs["evaluation"]
+        summary_rows.append(["教学评教", f"待评 {ev.get('pending_count', 0)} / 共 {ev.get('total', 0)} 门"])
+    if isinstance(secs.get("portal"), dict) and secs["portal"].get("available", True):
+        ms = secs["portal"].get("metrics") or {}
+        card_raw = (ms.get("card_balance") or {}).get("raw") or "-"
+        net_raw = (ms.get("net_fee") or {}).get("raw") or "-"
+        mail_raw = (ms.get("mail_unread") or {}).get("raw") or "-"
+        summary_rows.append(["校园卡 / 网费 / 邮件", f"{card_raw} / {net_raw} / 未读 {mail_raw}"])
+    if isinstance(secs.get("ygdk"), dict) and secs["ygdk"].get("available", True):
+        yg_sum = secs["ygdk"].get("summary") or {}
+        if "term_count" in yg_sum and "term_num" in yg_sum:
+            summary_rows.append(["阳光打卡（本学期）", f"{yg_sum.get('term_count')} / {yg_sum.get('term_num')} 次"])
+    if summary_rows:
+        lines.append("")
+        lines.append(render_table(["项目", "当前状态"], summary_rows))
     if data["warnings"]:
         lines.append(f"降级/跳过模块: {len(data['warnings'])} 项（加 --json 查看详情）")
     return CommandResult("digest", data, "\n".join(lines), warnings=data["warnings"])
@@ -319,9 +348,10 @@ def _cmd_grades_list(args: argparse.Namespace, store: ConfigStore, tr: BuaaTrans
     data = academic.fetch_grades(tr, term_code=args.term, store=store)
     rows = [[g["course_code"], g["course_name"], g["credit"], g["score"], g["gpa"]] for g in data["items"]]
     summary = data["summary"]
-    term_label = data["term_code"] or "全部学期"
+    raw_term = data["term_code"]
+    term_label = "全部学期" if not raw_term or raw_term == "all" else f"学期 {raw_term}"
     text = (
-        f"学期 {term_label} | 总学分: {summary['total_credits']} | "
+        f"{term_label} | 总学分: {summary['total_credits']} | "
         f"加权均分: {summary['weighted_average']} | 加权 GPA: {summary['weighted_gpa']}\n"
         + (render_table(["课程号", "课程名", "学分", "成绩", "绩点"], rows) if rows else "暂无成绩。")
     )
@@ -475,7 +505,12 @@ def _cmd_classroom(args: argparse.Namespace, _store: ConfigStore, tr: BuaaTransp
     if act == "transcript":
         out = Path(args.output) if args.output else None
         data = classroom.fetch_classroom_transcript(tr, course_id=args.course_id, sub_id=args.sub_id, output_path=out)
-        text = f"已导出逐字稿至 {data['saved_to']}（{data['segment_count']} 段）" if data["saved_to"] else data["markdown"]
+        if data.get("note") and not data["segment_count"]:
+            text = str(data["note"])
+        elif data["saved_to"]:
+            text = f"已导出逐字稿至 {data['saved_to']}（{data['segment_count']} 段）"
+        else:
+            text = data["markdown"] or "该课次暂无逐字稿内容。"
         return CommandResult("classroom transcript", data, text)
     data = classroom.fetch_classroom_ppt(
         tr,
@@ -506,7 +541,34 @@ def _cmd_boya(args: argparse.Namespace, _store: ConfigStore, tr: BuaaTransport) 
         return CommandResult("boya mine", data, render_table(["ID", "名称", "时间", "地点", "考核"], rows) if rows else "本学期暂无已选博雅。")
     if act == "stats":
         data = boya.fetch_boya_stats(tr)
-        return CommandResult("boya stats", data, f"博雅统计：{data['statistics']}")
+        stats = data.get("statistics") or {}
+        sem_name = ((stats.get("semesterInfo") or {}).get("semesterName") or "").strip()
+        valid_total = stats.get("validCount")
+        rows: list[list[Any]] = []
+        stat_tree = stats.get("statistical")
+        if isinstance(stat_tree, dict):
+            for group_k, group_v in stat_tree.items():
+                group_label = str(group_k).split("|", 1)[-1]
+                if isinstance(group_v, dict):
+                    for cat_k, cat_v in group_v.items():
+                        cat_label = str(cat_k).split("|", 1)[-1]
+                        if isinstance(cat_v, dict):
+                            rows.append(
+                                [
+                                    f"{group_label} / {cat_label}",
+                                    cat_v.get("assessmentCount", "-"),
+                                    cat_v.get("completeAssessmentCount", "-"),
+                                    cat_v.get("selectAssessmentCount", "-"),
+                                    cat_v.get("failAssessmentCount", "-"),
+                                ]
+                            )
+        header = "博雅修读统计"
+        if sem_name:
+            header += f"（{sem_name}）"
+        if valid_total is not None:
+            header += f" | 累计有效次数: {valid_total}"
+        body = render_table(["分类", "要求", "已完成", "已选待修", "未通过"], rows) if rows else "暂无博雅分类统计数据。"
+        return CommandResult("boya stats", data, f"{header}\n{body}")
     if act == "enroll":
         data = boya.enroll_boya_course(tr, course_id=args.course_id, dry_run=bool(args.dry_run), yes=bool(args.yes))
         return CommandResult("boya enroll", data, _format_write_text(data, f"博雅课程 {args.course_id} 选课成功。"))
@@ -523,7 +585,23 @@ def _cmd_library(args: argparse.Namespace, _store: ConfigStore, tr: BuaaTranspor
     if act == "seats":
         data = library.fetch_library_seats(tr, area_id=args.area_id, segment=args.segment, day=args.day)
         if data["mode"] == "areas":
-            return CommandResult("library seats", data, f"馆区列表（{data['day']}）：共 {len(data['areas'])} 项（加 --json 查看 area_id）")
+            areas_obj = data.get("areas")
+            area_list = (
+                areas_obj.get("list") or []
+                if isinstance(areas_obj, dict)
+                else (areas_obj if isinstance(areas_obj, list) else [])
+            )
+            rows: list[list[Any]] = []
+            for a in area_list:
+                if not isinstance(a, dict):
+                    continue
+                rows.append([a.get("id", ""), a.get("nameMerge") or a.get("name") or "", a.get("total_num", "-"), a.get("free_num", "-")])
+                for ch in a.get("children") or []:
+                    if isinstance(ch, dict):
+                        rows.append([ch.get("id", ""), f"  └ {ch.get('name') or ''}", ch.get("total_num", "-"), ch.get("free_num", "-")])
+            header = f"图书馆馆区余座（{data['day']}，共 {len(area_list)} 个主馆区）"
+            body = render_table(["area_id", "馆区/楼层", "总座位数", "剩余座位"], rows[:50]) if rows else "暂无馆区数据。"
+            return CommandResult("library seats", data, f"{header}\n{body}")
         rows = [[s["seat_id"], s["name"], "可用" if s["available"] else "占用"] for s in data["seats"][:40]]
         return CommandResult("library seats", data, render_table(["座位ID", "编号", "状态"], rows) if rows else "无座位数据。")
     if act == "reserve":
@@ -553,7 +631,22 @@ def _cmd_venue(args: argparse.Namespace, _store: ConfigStore, tr: BuaaTransport)
         return CommandResult("venue list", data, render_table(["站点ID", "校区", "场馆", "场地"], rows) if rows else "暂无场馆。")
     if act == "slots":
         data = venue.list_venue_slots(tr, site_id=args.site_id, date_str=args.date)
-        return CommandResult("venue slots", data, f"站点 {data['site_id']} ({data['date']}) 可预约信息已拉取（请加 --json 查看详细时段）。")
+        payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+        times = payload.get("spaceTimeInfo") if isinstance(payload.get("spaceTimeInfo"), list) else []
+        date_spaces = payload.get("reservationDateSpaceInfo") if isinstance(payload.get("reservationDateSpaceInfo"), dict) else {}
+        spaces = date_spaces.get(data["date"]) if isinstance(date_spaces.get(data["date"]), list) else []
+        rows: list[list[Any]] = []
+        for sp in spaces[:30]:
+            if not isinstance(sp, dict):
+                continue
+            free_cnt = sum(
+                1 for k, v in sp.items()
+                if isinstance(v, dict) and v.get("reservationStatus") in (1, "1")
+            )
+            rows.append([sp.get("id", ""), sp.get("spaceName") or sp.get("name") or "", f"{free_cnt} 个可约时段"])
+        header = f"场馆站点 {data['site_id']} ({data['date']}) | 时段数: {len(times)} | 场地数: {len(spaces)}"
+        body = render_table(["space_id", "场地", "状态"], rows) if rows else "可加 --json 查看原始时段明细。"
+        return CommandResult("venue slots", data, f"{header}\n{body}")
     if act == "book":
         time_ids = [t.strip() for t in args.time_ids.split(",") if t.strip()]
         data = venue.book_venue(
@@ -593,7 +686,12 @@ def _cmd_bhpan(args: argparse.Namespace, _store: ConfigStore, tr: BuaaTransport)
         return CommandResult("bhpan ls", data, render_table(["docid", "类型", "名称", "大小"], rows) if rows else "目录为空。")
     if act == "stat":
         data = bhpan.bhpan_stat(tr, docid=args.docid)
-        return CommandResult("bhpan stat", data, f"docid={data['docid']} | 统计: {data['stat']}")
+        st = data.get("stat") if isinstance(data.get("stat"), dict) else {}
+        text = (
+            f"docid: {data['docid']}\n"
+            f"目录数: {st.get('dirnum', '-')} | 文件数: {st.get('filenum', '-')} | 总大小: {format_bytes(st.get('totalsize'))}"
+        )
+        return CommandResult("bhpan stat", data, text)
     if act == "download":
         data = bhpan.bhpan_download(tr, docid=args.docid, output_path=Path(args.output))
         return CommandResult("bhpan download", data, f"已下载至 {data['output_path']}（{format_bytes(data['bytes_written'])}）")
@@ -665,8 +763,21 @@ def _cmd_iclass_today(args: argparse.Namespace, _store: ConfigStore, tr: BuaaTra
 def _cmd_ygdk(args: argparse.Namespace, _store: ConfigStore, tr: BuaaTransport) -> CommandResult:
     if args.ygdk_action == "overview":
         data = ygdk.fetch_ygdk_overview(tr)
-        text = f"阳光打卡进度（只读）：分类 {data['classify_name'] or data['classify_id']} | 项目数 {data['item_count']} | 汇总: {data['summary']}"
-        return CommandResult("ygdk overview", data, text)
+        s = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+        term_str = f"（{data['term_name']}）" if data.get("term_name") else ""
+        lines = [
+            f"阳光打卡进度{term_str}（只读）| 分类: {data['classify_name'] or data['classify_id']} | 可选项目: {data['item_count']} 项",
+        ]
+        if "term_count" in s or "term_num" in s:
+            lines.append(
+                f"本学期有效: {s.get('term_count', '-')} / 目标 {s.get('term_num', '-')} 次"
+                f" | 本周: {s.get('week_count', '-')} / {s.get('week_num', '-')} 次"
+                f" | 本月: {s.get('month_count', '-')} 次"
+                f" | 阳光跑(TD): {s.get('td_count', '-')} 次"
+            )
+        elif s:
+            lines.append(f"进度汇总: {', '.join(f'{k}={v}' for k, v in s.items())}")
+        return CommandResult("ygdk overview", data, "\n".join(lines))
     data = ygdk.fetch_ygdk_records(tr, classify_id=args.classify_id, page=args.page, limit=args.limit)
     rows = [[r["time"], r["item_name"], r["place"], r["status"]] for r in data["records"]]
     return CommandResult("ygdk records", data, render_table(["时间", "项目", "地点", "状态"], rows) if rows else "暂无打卡记录。")
@@ -1169,7 +1280,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_stdio_utf8() -> None:
+    """Prevent UnicodeEncodeError on Windows GBK/cp936 consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_stdio_utf8()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     _BuaaParser.json_mode = "--json" in raw_argv
     parser = build_parser()

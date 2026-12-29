@@ -51,26 +51,40 @@ def default_config_dir() -> Path:
     return Path.home() / ".config" / "buaa-cli"
 
 
+def _is_posix_perm_platform() -> bool:
+    return os.name != "nt"
+
+
+def _safe_chmod(path: Path, mode: int) -> None:
+    if _is_posix_perm_platform():
+        os.chmod(path, mode)
+
+
 def _mode_octal(path: Path) -> str:
+    if not _is_posix_perm_platform():
+        return "ntfs-acl"
     return oct(stat.S_IMODE(path.stat().st_mode))
 
 
 def _is_mode_exact(path: Path, expected: int) -> bool:
+    if not _is_posix_perm_platform():
+        return True
     return stat.S_IMODE(path.stat().st_mode) == expected
 
 
 def _atomic_write_bytes(path: Path, raw: bytes, *, mode: int = FILE_MODE) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, DIR_MODE)
+    _safe_chmod(path.parent, DIR_MODE)
 
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.fchmod(fd, mode)
+        if _is_posix_perm_platform() and hasattr(os, "fchmod"):
+            os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as fh:
             fh.write(raw)
         os.replace(tmp_path, path)
-        os.chmod(path, mode)
+        _safe_chmod(path, mode)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -245,7 +259,7 @@ class ConfigStore:
 
     def ensure_dir(self) -> None:
         self.config_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.config_dir, DIR_MODE)
+        _safe_chmod(self.config_dir, DIR_MODE)
 
     # --- non-secret config.json ---
 

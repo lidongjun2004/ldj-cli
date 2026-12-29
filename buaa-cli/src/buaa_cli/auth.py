@@ -105,6 +105,19 @@ LINUX_BROWSER_COMMANDS = (
     "brave-browser",
 )
 
+WINDOWS_BROWSER_RELPATHS = (
+    ("Google", "Chrome", "Application", "chrome.exe"),
+    ("Microsoft", "Edge", "Application", "msedge.exe"),
+    ("BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+    ("Chromium", "Application", "chrome.exe"),
+)
+
+WINDOWS_BROWSER_COMMANDS = (
+    "chrome",
+    "msedge",
+    "brave",
+)
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 OPCODE_CONTINUATION = 0x0
 OPCODE_TEXT = 0x1
@@ -535,13 +548,30 @@ def detect_browser(explicit: str | None = None) -> str:
         for path in MAC_BROWSER_PATHS:
             if os.path.isfile(path) and os.access(path, os.X_OK):
                 return path
+    elif sys.platform == "win32":
+        roots = [
+            os.environ.get("PROGRAMFILES", ""),
+            os.environ.get("PROGRAMFILES(X86)", ""),
+            os.environ.get("LOCALAPPDATA", ""),
+        ]
+        for root in roots:
+            if not root:
+                continue
+            for parts in WINDOWS_BROWSER_RELPATHS:
+                candidate = Path(root).joinpath(*parts)
+                if candidate.is_file():
+                    return str(candidate)
+        for cmd in WINDOWS_BROWSER_COMMANDS:
+            resolved = shutil.which(cmd)
+            if resolved:
+                return resolved
     for cmd in LINUX_BROWSER_COMMANDS:
         resolved = shutil.which(cmd)
         if resolved:
             return resolved
     raise BrowserNotFoundError(
         "未找到 Chrome / Edge / Brave / Chromium 浏览器。",
-        hint="请安装 Chrome/Edge，或使用 --username/--password-stdin 进行无头 SSO 登录。",
+        hint="请安装 Chrome/Edge，或通过 --browser 指定浏览器路径，或使用 --username/--password-stdin 无头登录。",
     )
 
 
@@ -778,7 +808,8 @@ def browser_cdp_login(
     browser_path = detect_browser(browser)
     profile = Path(profile_dir).expanduser() if profile_dir else (default_config_dir() / PROFILE_DIRNAME)
     profile.mkdir(parents=True, exist_ok=True)
-    os.chmod(profile, DIR_MODE)
+    if os.name != "nt":
+        os.chmod(profile, DIR_MODE)
 
     port = _allocate_port()
     start_url = SSO_LOGIN_URL if direct_only else SSO_WEBVPN_LOGIN_URL

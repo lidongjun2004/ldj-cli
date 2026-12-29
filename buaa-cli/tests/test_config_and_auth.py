@@ -473,3 +473,31 @@ def test_browser_cdp_login_graceful_window_close_and_save_on_exit(
     assert res2["authenticated"] is True
     assert res2["has_castgc"] is True
     assert tmp_store.load_session().has_castgc() is True
+
+
+def test_windows_browser_detection_and_ntfs_permission_safety(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from buaa_cli import auth as auth_mod
+    from buaa_cli import config as cfg_mod
+
+    # 1. Windows browser auto-detection via PROGRAMFILES / LOCALAPPDATA
+    fake_pf = tmp_path / "ProgramFiles"
+    edge_exe = fake_pf / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+    edge_exe.parent.mkdir(parents=True, exist_ok=True)
+    edge_exe.write_bytes(b"MZ")
+
+    monkeypatch.setattr(auth_mod.sys, "platform", "win32")
+    monkeypatch.setenv("PROGRAMFILES", str(fake_pf))
+    monkeypatch.setenv("PROGRAMFILES(X86)", "")
+    monkeypatch.setenv("LOCALAPPDATA", "")
+    assert auth_mod.detect_browser() == str(edge_exe)
+
+    # 2. Windows NTFS mode skips os.fchmod / os.chmod and reports ok=True in check_permissions
+    monkeypatch.setattr(cfg_mod, "_is_posix_perm_platform", lambda: False)
+    store = cfg_mod.ConfigStore(tmp_path / "win-cfg")
+    store.save_config({"version": 1, "campus": "shahe"})
+    checks = store.check_permissions()
+    assert checks and all(c["ok"] is True for c in checks)
+    assert any(c["actual"] == "ntfs-acl" for c in checks)

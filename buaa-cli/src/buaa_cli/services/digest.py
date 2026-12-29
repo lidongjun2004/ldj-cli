@@ -35,6 +35,7 @@ def run_digest(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Collect a unified read-only campus snapshot for daily briefings."""
+    transport.require_auth()
     dt = (now or datetime.now(CST)).astimezone(CST)
     today_str = dt.strftime("%Y-%m-%d")
     tomorrow_str = (dt + timedelta(days=1)).strftime("%Y-%m-%d")

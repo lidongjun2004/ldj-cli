@@ -27,7 +27,13 @@
 
 需要 Python 3.11+（`wechat-cli` 兼容 3.10+）和 [`uv`](https://docs.astral.sh/uv/)。
 
-克隆仓库并在根目录按需全局安装（可编辑模式）：
+**单包免克隆直装（以 `buaa-cli` 为例）**：
+
+```bash
+uv tool install "git+https://github.com/lidongjun2004/ldj-cli.git#subdirectory=buaa-cli"
+```
+
+或克隆仓库并在根目录按需全局安装（可编辑模式）：
 
 ```bash
 git clone https://github.com/lidongjun2004/ldj-cli.git

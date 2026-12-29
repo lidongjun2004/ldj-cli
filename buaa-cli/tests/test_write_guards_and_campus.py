@@ -568,6 +568,58 @@ def test_live_calibrated_protocols_regression(
     assert d_info["room"] == "301" and d_info["verification"] == "live-verified"
 
 
+def test_digest_unauthenticated_fails_fast_and_classroom_403_and_venue_retry(
+    transport_factory: MockTransportFactory,
+    tmp_store: ConfigStore,
+) -> None:
+    from buaa_cli.config import DualSlotSession
+    from buaa_cli.errors import AuthRequiredError
+    from buaa_cli.services import classroom
+    from buaa_cli.transport import BuaaTransport
+
+    # 1. digest fails fast with exit code 3 when unauthenticated
+    unauth_tr = BuaaTransport(store=tmp_store, session=DualSlotSession(), route="direct")
+    with pytest.raises(AuthRequiredError) as exc_info:
+        digest.run_digest(unauth_tr, tmp_store)
+    assert exc_info.value.exit_code == 3
+
+    # 2. classroom transcript & ppt degrade gracefully on HTTP 403
+    tr_403 = transport_factory.build(lambda r: make_response(r["url"], status=403, text=""))
+    tr_403.set_cookie(
+        "direct",
+        CookieRecord(
+            name="_token",
+            value="eyJhbGciOiJIUzI1NiJ9.eyJpZCI6MX0.sig",
+            domain="classroom.msa.buaa.edu.cn",
+        ),
+    )
+    t_res = classroom.fetch_classroom_transcript(tr_403, course_id="1", sub_id="2")
+    assert t_res["segment_count"] == 0 and "HTTP 403" in str(t_res.get("note") or "")
+    p_res = classroom.fetch_classroom_ppt(tr_403, course_id="1", sub_id="2")
+    assert p_res["timeline_count"] == 0 and p_res["warnings"]
+
+    # 3. venue retries once on transient HTTP 200 code=500 login response
+    attempts = {"login": 0}
+
+    def _venue_retry_handler(req: dict) -> object:
+        url = req["logical_url"]
+        if "sso.buaa.edu.cn/login" in url:
+            return make_response("https://cgyy.buaa.edu.cn/venue-zhjs", text="ok")
+        if url.endswith("/api/login"):
+            attempts["login"] += 1
+            if attempts["login"] == 1:
+                return make_response(url, json_data={"code": 500, "message": "transient"})
+            return make_response(url, json_data={"code": 200, "data": {"token": {"access_token": "AT2"}}})
+        if "/api/front/website/venues" in url:
+            return make_response(url, json_data={"code": 200, "data": {"content": []}})
+        return make_response(url, status=404)
+
+    v_tr = transport_factory.build(_venue_retry_handler)
+    v_tr.set_cookie("direct", CookieRecord(name="sso_buaa_zhjs_token", value="SSO_TOK", domain="buaa.edu.cn"))
+    v_out = venue.list_venues(v_tr)
+    assert attempts["login"] == 2 and v_out["count"] == 0
+
+
 def test_digest_gracefully_degrades_failed_sections(
     transport_factory: MockTransportFactory,
     tmp_store: ConfigStore,
