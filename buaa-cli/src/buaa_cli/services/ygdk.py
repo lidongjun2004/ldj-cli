@@ -3,11 +3,17 @@
 Strictly read-only query of check-in progress, semester summaries and historical
 records. Never fabricates GPS tracks or automates TD running submissions.
 
-Protocol aligned with UBAA 2026 `ygdk.md`:
+Live-verified 2026-12 protocol:
 - OAuth entry: `https://app.buaa.edu.cn/uc/api/oauth/index?...&appid=200230221144501510`
 - Business login: `GET https://ygdk.buaa.edu.cn/api/Front/Clockin/User/campusAppLogin?code=<code>`
-- Classify / overview / records: `POST /api/Front/Clockin/*` with `uid` & `token`
-- Handles `code=-98` session expiration with one re-login retry
+  - Upstream returns a URL-encoded `token` that MUST be decoded via `urllib.parse.unquote`
+    before form-encoding into subsequent POST calls (matching `decodeURIComponent` in SPA).
+- Classify / term / count / items / records:
+  - `POST /api/Front/Clockin/Classify/getList`
+  - `POST /api/Front/Clockin/Term/get`
+  - `POST /api/Front/Clockin/Clockin/getCount`
+  - `POST /api/Front/Clockin/Item/getList`
+  - `POST /api/Front/Clockin/Clockin/getList`
 """
 
 from __future__ import annotations
@@ -54,7 +60,8 @@ def _activate_ygdk(transport: BuaaTransport) -> tuple[str, str]:
     if isinstance(result, dict) and isinstance(result.get("data"), dict):
         result = result["data"]
     uid = str((result if isinstance(result, dict) else {}).get("uid") or "")
-    token = str((result if isinstance(result, dict) else {}).get("token") or "")
+    raw_token = str((result if isinstance(result, dict) else {}).get("token") or "")
+    token = urllib.parse.unquote(raw_token)
     if not uid or not token:
         raise ApiError("阳光打卡业务登录未返回 uid 或 token。")
     return uid, token
@@ -72,9 +79,12 @@ def _ygdk_post(
     resp = transport.request(
         "POST",
         f"{YGDK_BASE}{path}",
-        params=form,
         form=form,
-        headers={"X-Requested-With": "XMLHttpRequest"},
+        headers={
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": f"{YGDK_BASE}/",
+            "Origin": YGDK_BASE,
+        },
     )
     payload = resp.json()
     if not isinstance(payload, dict):
@@ -89,7 +99,7 @@ def _ygdk_post(
 
 
 def fetch_ygdk_overview(transport: BuaaTransport) -> dict[str, Any]:
-    """Query Sunshine Sports check-in categories, semester summary and target progress."""
+    """Query Sunshine Sports check-in categories, current term and target progress."""
     uid, token = _activate_ygdk(transport)
     classifies = _ygdk_post(transport, "/api/Front/Clockin/Classify/getList", uid=uid, token=token)
     c_list = classifies.get("list") if isinstance(classifies.get("list"), list) else []
@@ -106,26 +116,49 @@ def fetch_ygdk_overview(transport: BuaaTransport) -> dict[str, Any]:
         token=token,
         extra={"classify_id": str(classify_id), "page": "1", "limit": "100"},
     )
+
+    term_info: dict[str, Any] = {}
+    try:
+        term_info = _ygdk_post(
+            transport,
+            "/api/Front/Clockin/Term/get",
+            uid=uid,
+            token=token,
+            extra={"classify_id": str(classify_id)},
+        )
+    except Exception:
+        term_info = {}
+
     summary: dict[str, Any] = {}
     try:
         summary = _ygdk_post(
             transport,
-            "/api/Front/Clockin/Clockin/getSummary",
+            "/api/Front/Clockin/Clockin/getCount",
             uid=uid,
             token=token,
-            extra={"classify_id": str(classify_id), "user_id": uid},
+            extra={"classify_id": str(classify_id)},
         )
     except Exception:
-        summary = {}
+        try:
+            summary = _ygdk_post(
+                transport,
+                "/api/Front/Clockin/Clockin/getSummary",
+                uid=uid,
+                token=token,
+                extra={"classify_id": str(classify_id), "user_id": uid},
+            )
+        except Exception:
+            summary = {}
 
     return {
         "read_only": True,
         "classify_id": classify_id,
         "classify_name": str(selected.get("name") or ""),
+        "term_name": str(term_info.get("name") or ""),
         "summary": summary,
         "item_count": len(items_res.get("list") or []) if isinstance(items_res.get("list"), list) else 0,
         "items": items_res.get("list") or [],
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -165,14 +198,30 @@ def fetch_ygdk_records(
     for r in rows:
         if not isinstance(r, dict):
             continue
+        state_val = r.get("state") if "state" in r else r.get("status")
+        valid = (
+            bool(r["is_valid"])
+            if "is_valid" in r
+            else state_val in (1, "1", "有效", "通过")
+        )
+        status_label = str(
+            r.get("status_text")
+            or ("有效" if state_val in (1, "1") else (str(state_val) if state_val is not None else ""))
+        )
         records.append(
             {
-                "record_id": str(r.get("id") or r.get("record_id") or ""),
-                "item_name": str(r.get("item_name") or r.get("title") or ""),
+                "record_id": str(r.get("record_id") or r.get("id") or ""),
+                "item_name": str(r.get("item_name") or r.get("item_fmt") or r.get("title") or ""),
                 "place": str(r.get("place") or r.get("address") or ""),
-                "time": str(r.get("create_time") or r.get("clock_time") or ""),
-                "status": str(r.get("status_text") or r.get("status") or ""),
-                "valid": r.get("is_valid") if "is_valid" in r else r.get("status") in (1, "1", "有效"),
+                "time": str(
+                    r.get("start_time_fmt")
+                    or r.get("create_time_fmt")
+                    or r.get("create_time")
+                    or r.get("clock_time")
+                    or ""
+                ),
+                "status": status_label,
+                "valid": valid,
             }
         )
     return {
@@ -182,5 +231,5 @@ def fetch_ygdk_records(
         "total": res.get("total", len(records)),
         "count": len(records),
         "records": records,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }

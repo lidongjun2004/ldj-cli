@@ -319,8 +319,9 @@ def _cmd_grades_list(args: argparse.Namespace, store: ConfigStore, tr: BuaaTrans
     data = academic.fetch_grades(tr, term_code=args.term, store=store)
     rows = [[g["course_code"], g["course_name"], g["credit"], g["score"], g["gpa"]] for g in data["items"]]
     summary = data["summary"]
+    term_label = data["term_code"] or "全部学期"
     text = (
-        f"学期 {data['term_code']} | 总学分: {summary['total_credits']} | "
+        f"学期 {term_label} | 总学分: {summary['total_credits']} | "
         f"加权均分: {summary['weighted_average']} | 加权 GPA: {summary['weighted_gpa']}\n"
         + (render_table(["课程号", "课程名", "学分", "成绩", "绩点"], rows) if rows else "暂无成绩。")
     )
@@ -349,7 +350,8 @@ def _cmd_xk(args: argparse.Namespace, _store: ConfigStore, tr: BuaaTransport) ->
     if act == "list":
         data = xk.list_selected_courses(tr, pre_select=bool(args.pre_select))
         rows = [[c["clazz_id"], c["course_code"], c["course_name"], c["teacher"], c["credit"]] for c in data["items"]]
-        return CommandResult("xk list", data, render_table(["教学班ID", "课程号", "课程名", "教师", "学分"], rows) if rows else "暂无已选课程。")
+        empty_msg = str(data.get("note") or "暂无已选课程。")
+        return CommandResult("xk list", data, render_table(["教学班ID", "课程号", "课程名", "教师", "学分"], rows) if rows else empty_msg)
     if act == "search":
         data = xk.search_xk_courses(
             tr,
@@ -785,8 +787,8 @@ def build_parser() -> argparse.ArgumentParser:
     # grades
     p_gr = sub.add_parser("grades", help="成绩查询、GPA 计算与新出分增量检测")
     gr_sub = p_gr.add_subparsers(dest="grades_action", metavar="<action>", required=True)
-    p_grl = gr_sub.add_parser("list", help="按学期查询成绩")
-    p_grl.add_argument("--term", required=True, help="学期代码（YYYY-YYYY-N，例如 2026-2027-1）")
+    p_grl = gr_sub.add_parser("list", help="查询成绩（省略 --term 时自动查全量历史成绩）")
+    p_grl.add_argument("--term", default=None, help="可选学期代码（YYYY-YYYY-N，例如 2025-2026-2；省略查全部学期）")
     _add_common(p_grl)
     p_grl.set_defaults(handler=_cmd_grades_list, label="grades list")
 

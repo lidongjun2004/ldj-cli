@@ -262,15 +262,16 @@ def fetch_dorm_info(transport: BuaaTransport, *, store: ConfigStore | None = Non
         raise ApiError("公寓系统未返回用户学号（user.username）。")
 
     access_key = dorm_access_key(personsn)
-    detail_url = (
-        f"{GY_PERSON_DETAIL_URL}"
-        f"?t=timestamp={int(time.time() * 1000)}"
-        f"&personsn={urllib.parse.quote(personsn)}"
-        f"&accessKey={access_key}"
-    )
+    req_ts_ms = int(time.time() * 1000)
     detail_resp = transport.request(
         "POST",
-        detail_url,
+        GY_PERSON_DETAIL_URL,
+        params={
+            "t": str(req_ts_ms),
+            "timestamp": str(req_ts_ms),
+            "personsn": personsn,
+            "accessKey": access_key,
+        },
         data=b"",
         headers={"token": token, "Accept": "application/json"},
     )
@@ -290,6 +291,7 @@ def fetch_dorm_info(transport: BuaaTransport, *, store: ConfigStore | None = Non
         "floor": parts[3] if len(parts) > 3 else "",
         "room": parts[4] if len(parts) > 4 else "",
         "bed": parts[5] if len(parts) > 5 else "",
+        "verification": "live-verified",
     }
     if store is not None:
         cfg = store.load_config()

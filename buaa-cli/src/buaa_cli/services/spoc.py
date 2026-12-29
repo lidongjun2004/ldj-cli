@@ -163,7 +163,7 @@ def fetch_spoc_courses(transport: BuaaTransport, *, term: str | None = None) -> 
         "term": active_term,
         "count": len(courses),
         "items": courses,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -232,7 +232,7 @@ def fetch_spoc_homework(
         "count": len(items),
         "pending_count": sum(1 for x in items if not x["submitted"]),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -273,7 +273,7 @@ def fetch_spoc_materials(
         "course_id": course_id.strip(),
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 

@@ -2,6 +2,7 @@
 
 Protocol aligned with `fontlos/buaa-api/src/api/srs` 2026:
 - CAS login: `https://byxk.buaa.edu.cn/xsxk/auth/cas` (sets `token` cookie used in `Authorization`)
+  - Outside active selection rounds, CAS redirects to an HTML notice ("学生不在选课轮次中，暂时不能登录").
 - Student/batch info: POST `/xsxk/web/studentInfo?token=<token>`
 - Search classes: POST `/xsxk/elective/buaa/clazz/list`
 - Selected classes: POST `/xsxk/elective/select` (and `/xsxk/volunteer/select` for pre-selection)
@@ -14,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from buaa_cli.errors import ApiError, InvalidArgumentError
+from buaa_cli.formatting import strip_html
 from buaa_cli.guard import WritePlan, guard_write
 from buaa_cli.transport import BuaaTransport
 
@@ -29,13 +31,26 @@ BYXK_DEL_URL = f"{BYXK_BASE}/xsxk/elective/clazz/del"
 CAMPUS_CODE = {"xueyuanlu": 1, "shahe": 2}
 VALID_SCOPES = ("TJKC", "FANKC", "XGXK", "TYKC", "CXKC", "ALL")
 
+_OUT_OF_ROUND_MARKERS = ("不在选课轮次", "暂时不能登录", "选课未开放", "不在选课时间")
 
-def _activate_byxk(transport: BuaaTransport) -> str:
-    transport.cas_activate(BYXK_CAS)
+
+def _detect_out_of_round_notice(html: str) -> str | None:
+    if not html:
+        return None
+    for marker in _OUT_OF_ROUND_MARKERS:
+        if marker in html:
+            text = " ".join(ln.strip() for ln in strip_html(html).splitlines() if ln.strip())
+            return text[:160] or "学生不在选课轮次中，暂时不能登录"
+    return None
+
+
+def _activate_byxk(transport: BuaaTransport) -> tuple[str, str | None]:
+    resp = transport.cas_activate(BYXK_CAS)
+    notice = _detect_out_of_round_notice(resp.text)
     token = transport.get_cookie("token", route="direct", domain_contains="byxk.buaa.edu.cn")
     if not token:
         token = transport.get_cookie("token", route="webvpn", domain_contains="byxk.buaa.edu.cn") or ""
-    return token
+    return token, notice
 
 
 def _xk_post(
@@ -66,7 +81,16 @@ def _xk_post(
 
 def list_selected_courses(transport: BuaaTransport, *, pre_select: bool = False) -> dict[str, Any]:
     """List currently selected (or pre-selected) courses."""
-    token = _activate_byxk(transport)
+    token, notice = _activate_byxk(transport)
+    if notice and not token:
+        return {
+            "mode": "pre_select" if pre_select else "selected",
+            "in_round": False,
+            "count": 0,
+            "items": [],
+            "note": notice,
+            "verification": "live-verified",
+        }
     url = BYXK_PRE_SELECTED_URL if pre_select else BYXK_SELECTED_URL
     payload = _xk_post(transport, url, token=token)
     raw = payload.get("data") or []
@@ -81,9 +105,10 @@ def list_selected_courses(transport: BuaaTransport, *, pre_select: bool = False)
                 items.append(_normalize_xk_course(entry))
     return {
         "mode": "pre_select" if pre_select else "selected",
+        "in_round": True,
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -104,7 +129,20 @@ def search_xk_courses(
     if scope not in VALID_SCOPES:
         raise InvalidArgumentError(f"无效课程范围：{scope}（可选 {', '.join(VALID_SCOPES)}）")
 
-    token = _activate_byxk(transport)
+    token, notice = _activate_byxk(transport)
+    if notice and not token:
+        return {
+            "keyword": keyword,
+            "campus": c_key,
+            "scope": scope,
+            "page": page,
+            "in_round": False,
+            "count": 0,
+            "items": [],
+            "note": notice,
+            "verification": "live-verified",
+        }
+
     body: dict[str, Any] = {
         "teachingClassType": scope,
         "pageNumber": page,
@@ -125,9 +163,10 @@ def search_xk_courses(
         "campus": c_key,
         "scope": scope,
         "page": page,
+        "in_round": True,
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -165,7 +204,9 @@ def select_xk_course(
     if preview is not None:
         return preview
 
-    token = _activate_byxk(transport)
+    token, notice = _activate_byxk(transport)
+    if notice and not token:
+        raise ApiError(f"当前无法选课：{notice}")
     resp = _xk_post(transport, BYXK_ADD_URL, token=token, form=form)
     return {
         "dry_run": False,
@@ -203,7 +244,9 @@ def drop_xk_course(
     if preview is not None:
         return preview
 
-    token = _activate_byxk(transport)
+    token, notice = _activate_byxk(transport)
+    if notice and not token:
+        raise ApiError(f"当前无法退课：{notice}")
     resp = _xk_post(transport, BYXK_DEL_URL, token=token, form=form)
     return {
         "dry_run": False,

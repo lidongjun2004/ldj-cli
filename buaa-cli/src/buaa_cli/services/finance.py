@@ -1,11 +1,11 @@
 """BUAA Finance incomes and reimbursements (`icw.buaa.edu.cn` -> `chaxun.icw.buaa.edu.cn`).
 
-Protocol aligned with `CoolwindHF/Auto-BUAA-icw` & `BUAASubnet/UBAA` 2026:
+Live-verified 2026-12 protocol:
 - Off-campus automatically routes via Wengine WebVPN (`INTRANET_WEBVPN_FALLBACK_HOSTS`)
 - Flow: SSO (`http://icw.buaa.edu.cn/checkbuaa.aspx`) -> `GET /jump.aspx?sysid=wscx`
-  -> parse `Userid`/`Cypt`/`Stamp` -> `POST chaxun.icw/api-zhcx/login` -> JWT
+  -> unwrap WebVPN Location -> parse `Userid`/`Cypt`/`Stamp` -> `POST chaxun.icw/api-zhcx/login` -> JWT
 - Student incomes: `POST /api-zhcx/getStudentSRCX` (with `lsh` incremental dedup)
-- Private reimbursements: `POST /api-zhcx/getGrBxxx`
+- Private reimbursements: `POST /api-zhcx/bxkxx/getBxkdsList`
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import urllib.parse
 from typing import Any
 
 from buaa_cli.config import ConfigStore
+from buaa_cli.crypto import from_webvpn_url
 from buaa_cli.errors import ApiError, AuthExpiredError
 from buaa_cli.transport import BuaaTransport
 
@@ -21,14 +22,15 @@ ICW_CHECK = "http://icw.buaa.edu.cn/checkbuaa.aspx"
 ICW_JUMP = "https://icw.buaa.edu.cn/jump.aspx?sysid=wscx"
 CHAXUN_LOGIN = "https://chaxun.icw.buaa.edu.cn/api-zhcx/login"
 CHAXUN_INCOMES = "https://chaxun.icw.buaa.edu.cn/api-zhcx/getStudentSRCX"
-CHAXUN_REIMBURSEMENTS = "https://chaxun.icw.buaa.edu.cn/api-zhcx/getGrBxxx"
+CHAXUN_REIMBURSEMENTS = "https://chaxun.icw.buaa.edu.cn/api-zhcx/bxkxx/getBxkdsList"
 
 
 def _activate_finance(transport: BuaaTransport) -> tuple[str, str]:
     """Authenticate to icw and exchange Cypt ticket for chaxun.icw JWT."""
     transport.cas_activate(ICW_CHECK)
     jump = transport.request("GET", ICW_JUMP, follow_redirects=False)
-    loc = jump.header("Location")
+    raw_loc = jump.header("Location")
+    loc = from_webvpn_url(raw_loc) if raw_loc else ""
     if jump.status not in (301, 302) or "Cypt" not in loc:
         raise AuthExpiredError(
             f"财务系统 jump.aspx 未返回 Cypt 票据（HTTP {jump.status}）。",
@@ -94,9 +96,9 @@ def fetch_finance_incomes(
             rows.append(
                 {
                     "lsh": lsh,
-                    "item": str(row.get("ffxm") or row.get("xmmc") or ""),
+                    "item": str(row.get("ffxmmc") or row.get("ffxm") or row.get("xmmc") or ""),
                     "summary": str(row.get("zy") or ""),
-                    "gross_amount": row.get("je") or row.get("yfje"),
+                    "gross_amount": row.get("je") if row.get("je") is not None else row.get("yfje"),
                     "tax": row.get("se"),
                     "net_amount": row.get("sfje"),
                     "department": str(row.get("bmmc") or ""),
@@ -122,7 +124,7 @@ def fetch_finance_incomes(
         "new_count": len(new_rows),
         "only_new": only_new,
         "items": output_items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -131,7 +133,7 @@ def fetch_finance_reimbursements(
     *,
     page_size: int = 100,
 ) -> dict[str, Any]:
-    """Fetch personal reimbursement records from chaxun.icw."""
+    """Fetch personal reimbursement records from chaxun.icw (`/api-zhcx/bxkxx/getBxkdsList`)."""
     userid, token = _activate_finance(transport)
     resp = transport.request(
         "POST",
@@ -140,25 +142,31 @@ def fetch_finance_reimbursements(
         headers={"Authorization": f"Bearer {token}"},
     )
     payload = resp.json()
-    if not isinstance(payload, dict) or payload.get("code") != 200:
+    if not isinstance(payload, dict) or payload.get("code") not in (200, "200"):
         raise ApiError(f"个人报销查询失败：{payload}")
     data = payload.get("data") or {}
-    batch = data.get("mx") or data.get("data") or data.get("list") or []
+    batch = (
+        data.get("bxkdsList")
+        or data.get("mx")
+        or data.get("data")
+        or data.get("list")
+        or []
+    )
     items = []
     for row in batch if isinstance(batch, list) else []:
         if not isinstance(row, dict):
             continue
         items.append(
             {
-                "order_no": str(row.get("djh") or row.get("lsh") or ""),
-                "summary": str(row.get("zy") or row.get("bxsy") or ""),
-                "amount": row.get("bxje") or row.get("je"),
-                "status": str(row.get("zt") or row.get("status") or ""),
-                "date": str(row.get("bxsj") or row.get("lrrq") or ""),
+                "order_no": str(row.get("pzbh") or row.get("pznm") or row.get("djh") or row.get("lsh") or ""),
+                "summary": str(row.get("bz") or row.get("zy") or row.get("bxsy") or ""),
+                "amount": row.get("je") if row.get("je") is not None else row.get("bxje"),
+                "status": str(row.get("statustext") or row.get("zt") or row.get("status") or ""),
+                "date": str(row.get("rq") or row.get("ywrq") or row.get("bxsj") or row.get("lrrq") or ""),
             }
         )
     return {
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }

@@ -72,19 +72,21 @@ def test_grades_gpa_and_incremental_diff(
     tmp_store: ConfigStore,
 ) -> None:
     def _handler(req: dict) -> object:
-        if req["method"] == "GET":
-            return make_response(req["logical_url"], text="ok")
-        return make_response(
-            req["logical_url"],
-            json_data={
-                "e": 0,
-                "m": "ok",
-                "d": {
-                    "c1": {"kch": "C001", "kcmc": "计算机组成", "xf": "4.0", "kccj": "92", "kclx": "必修"},
-                    "c2": {"kch": "C002", "kcmc": "离散数学", "xf": "3.0", "kccj": "85", "kclx": "必修"},
+        url = req["logical_url"]
+        if "currentUser.do" in url:
+            return make_response(url, json_data={"datas": {"welcomeInfo": {"xnxqdm": "2026-2027-1", "classWeek": 17}}})
+        if "scores.do" in url:
+            return make_response(
+                url,
+                json_data={
+                    "code": "0",
+                    "datas": [
+                        {"courseNo": "C001", "courseName": "计算机组成", "credit": 4.0, "scoreDisplay": "92", "score": 92.0, "courseType": "必修"},
+                        {"courseNo": "C002", "courseName": "离散数学", "credit": 3.0, "scoreDisplay": "85", "score": 85.0, "courseType": "必修"},
+                    ],
                 },
-            },
-        )
+            )
+        return make_response(url, status=404)
 
     tr = transport_factory.build(_handler)
     first = academic.fetch_grades(tr, term_code="2026-2027-1", store=tmp_store)
@@ -94,9 +96,21 @@ def test_grades_gpa_and_incremental_diff(
     assert first["summary"]["weighted_average"] == 89.0
     assert first["summary"]["weighted_gpa"] is not None
 
+    # Default omitted term_code fetches all history
+    all_hist = academic.fetch_grades(tr, term_code=None)
+    assert all_hist["term_code"] == "all"
+    assert all_hist["count"] == 2
+
     # Second run sees zero new courses
     second = academic.fetch_grades(tr, term_code="2026-2027-1", store=tmp_store)
     assert second["new_count"] == 0
+
+    # Legacy buaascore e/m/d format still parses cleanly
+    legacy = academic.parse_grades_response(
+        "2025-2026-2",
+        {"e": 0, "m": "ok", "d": {"c1": {"kch": "C003", "kcmc": "算法设计", "xf": "3.0", "kccj": "90"}}},
+    )
+    assert legacy["count"] == 1 and legacy["summary"]["weighted_average"] == 90.0
 
     with pytest.raises(InvalidArgumentError):
         academic.parse_term_code("bad-term")
@@ -106,19 +120,48 @@ def test_exams_program_free_rooms_and_gsmis(transport_factory: MockTransportFact
     def _handler(req: dict) -> object:
         url = req["logical_url"]
         if "currentUser.do" in url:
-            return make_response(url, json_data={"datas": {"termCode": "2026-2027-1"}})
+            return make_response(
+                url,
+                json_data={
+                    "datas": {
+                        "userType": "student",
+                        "welcomeInfo": {"xnxqdm": "2026-2027-1", "classWeek": 17},
+                    }
+                },
+            )
+        if "teachingSchedule/detail.do" in url:
+            assert "rq=2026-12-29" in url and "lxdm=student" in url
+            return make_response(
+                url,
+                json_data={"code": "0", "datas": [{"bizName": "示例课程", "place": "教3-201", "time": "09:50-11:50"}]},
+            )
         if "exams.do" in url:
             return make_response(
                 url,
                 json_data={
                     "code": "0",
-                    "datas": [{"courseNo": "C001", "courseName": "操作系统", "examDate": "2026-12-30", "examPlace": "教3-201", "seatNo": "15"}],
+                    "datas": [
+                        {
+                            "courseNo": "C001",
+                            "courseName": "操作系统",
+                            "examDate": "2026-12-30 00:00:00",
+                            "startTime": "09:50",
+                            "endTime": "11:50",
+                            "examPlace": "教3-201",
+                            "examSeatNo": "15",
+                        }
+                    ],
                 },
             )
-        if "getStudentProgramProgress.do" in url:
+        if "educational-program.do" in url:
             return make_response(
                 url,
-                json_data={"datas": [{"name": "专业核心课", "requiredCredits": 40, "earnedCredits": 36, "completed": False}]},
+                json_data={"code": "0", "datas": [{"planId": "P001", "planName": "示例培养方案", "totalCredit": 160, "alreadyGainCredit": 120.5, "major": True}]},
+            )
+        if "academic-status.do" in url:
+            return make_response(
+                url,
+                json_data={"code": "0", "datas": {"academicRate": 75.3, "academicUnusual": 0, "graduate": False, "flunkList": [], "nutrients": [{}]}},
             )
         if "buaafreeclass/wap/default/search1" in url:
             return make_response(
@@ -130,11 +173,17 @@ def test_exams_program_free_rooms_and_gsmis(transport_factory: MockTransportFact
         return make_response(url, text="<html>gsmis</html>")
 
     tr = transport_factory.build(_handler)
+    today = academic.fetch_schedule(tr, scope="today", target_date="2026-12-29")
+    assert today["count"] == 1 and today["items"][0]["start_time"] == "09:50"
+
     ex = academic.fetch_exams(tr)
     assert ex["count"] == 1 and ex["items"][0]["seat_no"] == "15"
+    assert ex["items"][0]["exam_date"] == "2026-12-30"
+    assert ex["items"][0]["exam_time"] == "09:50-11:50"
 
     prog = academic.fetch_program_progress(tr)
-    assert prog["count"] == 1 and prog["modules"][0]["name"] == "专业核心课"
+    assert prog["count"] == 1 and prog["modules"][0]["name"] == "示例培养方案"
+    assert prog["academic_status"]["academic_rate"] == 75.3
 
     rooms = academic.fetch_free_rooms(tr, campus="shahe", target_date="2026-12-29")
     assert rooms["room_count"] == 1 and rooms["code"] == 1
@@ -199,11 +248,18 @@ def test_spoc_500_token_recovery_homework_and_download(
 def test_judge_html_parsing_via_webvpn(transport_factory: MockTransportFactory) -> None:
     def _handler(req: dict) -> object:
         url = req["logical_url"]
-        if "courselist.jsp" in url:
+        if "sso.buaa.edu.cn/login" in url:
+            return make_response(
+                req["url"],
+                status=302,
+                route=req["route"],
+                headers={"Location": "https://judge.buaa.edu.cn/?ticket=ST-MOCK"},
+            )
+        if "courselist.jsp" in url and "courseID=0" in url:
             return make_response(
                 req["url"],
                 route=req["route"],
-                text='<a href="selectcourse.jsp?courseID=42">数据结构与算法</a>',
+                text='<a href="courselist.jsp?courseID=42">数据结构与算法</a>',
             )
         if "assignment/index.jsp" in url:
             return make_response(
@@ -217,8 +273,6 @@ def test_judge_html_parsing_via_webvpn(transport_factory: MockTransportFactory) 
                 </table>
                 """,
             )
-        if "sso.buaa.edu.cn/login" in url:
-            return make_response("https://judge.buaa.edu.cn/", route=req["route"], text="ok")
         return make_response(req["url"], route=req["route"], text="ok")
 
     tr = transport_factory.build(_handler, route="auto")
@@ -227,6 +281,14 @@ def test_judge_html_parsing_via_webvpn(transport_factory: MockTransportFactory) 
     assert res["items"][0]["title"] == "第三次上机"
     # Judge is intranet fallback -> automatically routed over WebVPN when ticket exists
     assert any(c["route"] == "webvpn" for c in transport_factory.calls)
+
+    # Modern sidebar assignID link parsing
+    sidebar_rows = judge.parse_judge_assignments(
+        '<a href="index.jsp?courseID=25&amp;assignID=1828" class="list-group-item">第七次作业</a>',
+        course_id="25",
+        course_name="数据结构",
+    )
+    assert len(sidebar_rows) == 1 and sidebar_rows[0]["assignment_id"] == "1828"
 
 
 def test_classroom_status_jwt_transcript_and_ppt_dedup(

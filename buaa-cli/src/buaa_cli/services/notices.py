@@ -6,6 +6,7 @@ import re
 import urllib.parse
 from typing import Any
 
+from buaa_cli.crypto import from_webvpn_url
 from buaa_cli.errors import ApiError, InvalidArgumentError, VpnRequiredError
 from buaa_cli.formatting import strip_html
 from buaa_cli.transport import BuaaTransport
@@ -19,8 +20,8 @@ NOTICE_SOURCES: dict[str, dict[str, str]] = {
     },
     "jiaowu": {
         "name": "教务部公告",
-        "url": "https://jiaowu.buaa.edu.cn/tzgg.htm",
-        "base": "https://jiaowu.buaa.edu.cn/",
+        "url": "https://jiaowu.buaa.edu.cn/xwtz/tzgg/xszq.htm",
+        "base": "https://jiaowu.buaa.edu.cn/xwtz/tzgg/",
         "route": "auto",
     },
 }
@@ -29,7 +30,9 @@ _ANCHOR_RE = re.compile(
     r'<a\s+[^>]*href=["\']([^"\']*info/\d+/\d+\.htm[^"\']*)["\'][^>]*>(.*?)</a>',
     re.I | re.S,
 )
+_HEADING_RE = re.compile(r"<h[1-5][^>]*>(.*?)</h[1-5]>", re.I | re.S)
 _ISO_DATE_RE = re.compile(r"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})")
+_PURE_DATE_LINE_RE = re.compile(r"^(?:20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d{1,2}\s*20\d{2}\.\d{1,2})$")
 _DAY_YM_RE = re.compile(r"(?<!\d)(\d{1,2})\s*(20\d{2})\.(\d{1,2})(?!\d)")
 
 
@@ -50,10 +53,11 @@ def parse_notice_list(html: str, *, base_url: str, source: str, limit: int = 20)
 
     for match in _ANCHOR_RE.finditer(html):
         href = match.group(1).strip()
-        raw_title = strip_html(match.group(2))
+        inner_html = match.group(2)
+        raw_title = strip_html(inner_html)
         if not raw_title or len(raw_title) < 2:
             continue
-        full_url = urllib.parse.urljoin(base_url, href)
+        full_url = from_webvpn_url(urllib.parse.urljoin(base_url, href))
         if full_url in seen_urls:
             continue
         seen_urls.add(full_url)
@@ -62,15 +66,26 @@ def parse_notice_list(html: str, *, base_url: str, source: str, limit: int = 20)
         end = min(len(html), match.end() + 160)
         date_str = _extract_date(raw_title) or _extract_date(html[start:end])
 
-        # Clean leading `DD YYYY.MM` / category lines and keep concise headline line
-        lines = [ln.strip() for ln in raw_title.splitlines() if ln.strip()]
-        cleaned_lines = []
-        for ln in lines:
-            ln = _DAY_YM_RE.sub("", ln).strip()
-            ln = re.sub(r"^(?:综合新闻|通知公告|学术报告)(?:\s+|$)", "", ln).strip()
-            if ln:
-                cleaned_lines.append(ln)
-        clean_title = cleaned_lines[0] if cleaned_lines else raw_title
+        # Prefer explicit heading inside card anchor (e.g. jiaowu `<h4 class="l2 h4s2">...</h4>`)
+        clean_title = ""
+        h_match = _HEADING_RE.search(inner_html)
+        if h_match:
+            candidate = strip_html(h_match.group(1)).strip()
+            if candidate and not _PURE_DATE_LINE_RE.match(candidate):
+                clean_title = candidate
+
+        if not clean_title:
+            # Clean leading `DD YYYY.MM`, pure date lines, and category labels
+            lines = [ln.strip() for ln in raw_title.splitlines() if ln.strip()]
+            cleaned_lines = []
+            for ln in lines:
+                if _PURE_DATE_LINE_RE.match(ln):
+                    continue
+                ln = _DAY_YM_RE.sub("", ln).strip()
+                ln = re.sub(r"^(?:综合新闻|通知公告|学术报告)(?:\s+|$)", "", ln).strip()
+                if ln and not _PURE_DATE_LINE_RE.match(ln):
+                    cleaned_lines.append(ln)
+            clean_title = cleaned_lines[0] if cleaned_lines else raw_title
 
         items.append(
             {

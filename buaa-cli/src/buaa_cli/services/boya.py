@@ -152,7 +152,7 @@ def list_boya_courses(
         "size": size,
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -189,7 +189,7 @@ def list_my_boya(transport: BuaaTransport) -> dict[str, Any]:
         "semester": sem,
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -199,7 +199,7 @@ def fetch_boya_stats(transport: BuaaTransport) -> dict[str, Any]:
     data = _boya_call(transport, "queryStatisticByUserId", {}, token=token)
     return {
         "statistics": data,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 

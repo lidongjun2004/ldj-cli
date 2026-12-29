@@ -457,11 +457,57 @@ class BuaaTransport:
 
         raise ApiError(f"重定向次数超过上限（{max_redirects}）：{logical_url}")
 
-    def cas_activate(self, service_url: str, *, route: str | None = None) -> HttpResponse:
+    def _cas_exchange_once(
+        self,
+        service_url: str,
+        *,
+        route: str | None = None,
+        isolated_jar: http.cookiejar.CookieJar | None = None,
+    ) -> HttpResponse:
+        parsed_service = urllib.parse.urlsplit(service_url)
+        service_host = (parsed_service.hostname or "").lower()
+        requested_route = route or self.route
+        target_route = resolve_route_for_host(
+            service_host,
+            requested=requested_route,
+            has_webvpn_ticket=self.session.has_webvpn_ticket(),
+        )
+        login_url = f"{SSO_LOGIN_URL}?service={urllib.parse.quote(service_url, safe='')}"
+
+        if target_route == "webvpn":
+            # Obtain CAS ST directly from sso.buaa.edu.cn (which always holds valid CASTGC
+            # in direct slot), then redeem that ticket on the target host via WebVPN.
+            sso_resp = self.request("GET", login_url, route="direct", follow_redirects=False)
+            loc = sso_resp.header("Location")
+            if sso_resp.status in (301, 302, 303, 307, 308) and loc:
+                ticket_url = urllib.parse.urljoin(login_url, loc)
+                return self.request(
+                    "GET",
+                    ticket_url,
+                    route="webvpn",
+                    follow_redirects=True,
+                    isolated_jar=isolated_jar,
+                )
+            return sso_resp
+
+        return self.request(
+            "GET",
+            login_url,
+            route=target_route,
+            follow_redirects=True,
+            isolated_jar=isolated_jar,
+        )
+
+    def cas_activate(
+        self,
+        service_url: str,
+        *,
+        route: str | None = None,
+        isolated_jar: http.cookiejar.CookieJar | None = None,
+    ) -> HttpResponse:
         """Follow CAS SSO ticket exchange for a target business service URL."""
         self.require_auth(route=route)
-        login_url = f"{SSO_LOGIN_URL}?service={urllib.parse.quote(service_url, safe='')}"
-        resp = self.request("GET", login_url, route=route, follow_redirects=True)
+        resp = self._cas_exchange_once(service_url, route=route, isolated_jar=isolated_jar)
         if self.is_sso_login_response(resp):
             # Attempt silent renewal once if user saved credentials
             if self.reauth_callback and not self._reauth_attempted:
@@ -469,7 +515,7 @@ class BuaaTransport:
                 if self.reauth_callback(self):
                     self._jars["direct"] = _cookiejar_from_records(self.session.direct)
                     self._jars["webvpn"] = _cookiejar_from_records(self.session.webvpn)
-                    resp = self.request("GET", login_url, route=route, follow_redirects=True)
+                    resp = self._cas_exchange_once(service_url, route=route, isolated_jar=isolated_jar)
                     if not self.is_sso_login_response(resp):
                         return resp
             raise AuthExpiredError(

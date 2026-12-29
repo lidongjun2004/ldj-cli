@@ -1,10 +1,11 @@
 """Campus venues & study rooms (`cgyy.buaa.edu.cn`) read & guarded write client.
 
-Protocol aligned with UBAA 2026 `cgyy.md`:
+Live-verified 2026-12 protocol:
 - SSO activation: `GET /venue-zhjs-server/sso/manageLogin` -> cookie `sso_buaa_zhjs_token`
+  (issued with `Domain=buaa.edu.cn`, Path=`/`)
 - Business login: `POST /api/login` with `Sso-Token` -> `data.token.access_token` (`cgAuthorization`)
 - Every API call carries MD5 `sign`, `app-key`, `timestamp`, and `nocache`
-- Read: `/api/front/website/venues`, `/api/reservation/day/info`, `/api/orders/mine`
+- Read: `/api/front/website/venues` (`data.content` page), `/api/reservation/day/info`, `/api/orders/mine`
 - Write: `/api/reservation/order/submit` & `/api/orders/new/cancel/{id}` (guarded)
 """
 
@@ -52,9 +53,9 @@ def _cgyy_signed_headers(
 
 def _activate_cgyy(transport: BuaaTransport) -> str:
     transport.cas_activate(CGYY_SSO_ENTRY)
-    sso_token = transport.get_cookie("sso_buaa_zhjs_token", route="direct", domain_contains="cgyy.buaa.edu.cn")
+    sso_token = transport.get_cookie("sso_buaa_zhjs_token", route="direct", domain_contains="buaa.edu.cn")
     if not sso_token:
-        sso_token = transport.get_cookie("sso_buaa_zhjs_token", route="webvpn", domain_contains="cgyy.buaa.edu.cn")
+        sso_token = transport.get_cookie("sso_buaa_zhjs_token", route="webvpn", domain_contains="buaa.edu.cn")
     if not sso_token:
         raise AuthExpiredError("场馆系统未下发 sso_buaa_zhjs_token Cookie。")
 
@@ -89,36 +90,42 @@ def list_venues(transport: BuaaTransport) -> dict[str, Any]:
         {"page": -1, "size": -1, "reservationRoleId": 3},
         token=token,
     )
+    if isinstance(data, dict):
+        venue_rows = data.get("content") or data.get("list") or []
+    elif isinstance(data, list):
+        venue_rows = data
+    else:
+        venue_rows = []
+
     sites: list[dict[str, Any]] = []
-    if isinstance(data, list):
-        for v in data:
-            if not isinstance(v, dict):
-                continue
-            sub = v.get("siteList")
-            if isinstance(sub, list) and sub:
-                for s in sub:
-                    if isinstance(s, dict):
-                        sites.append(
-                            {
-                                "site_id": s.get("id"),
-                                "site_name": str(s.get("siteName") or s.get("name") or ""),
-                                "venue_name": str(v.get("venueName") or ""),
-                                "campus_name": str(v.get("campusName") or ""),
-                            }
-                        )
-            else:
-                sites.append(
-                    {
-                        "site_id": v.get("id"),
-                        "site_name": str(v.get("siteName") or v.get("venueName") or ""),
-                        "venue_name": str(v.get("venueName") or ""),
-                        "campus_name": str(v.get("campusName") or ""),
-                    }
-                )
+    for v in venue_rows:
+        if not isinstance(v, dict):
+            continue
+        sub = v.get("siteList")
+        if isinstance(sub, list) and sub:
+            for s in sub:
+                if isinstance(s, dict):
+                    sites.append(
+                        {
+                            "site_id": s.get("id"),
+                            "site_name": str(s.get("siteName") or s.get("name") or ""),
+                            "venue_name": str(v.get("venueName") or ""),
+                            "campus_name": str(v.get("campusName") or ""),
+                        }
+                    )
+        else:
+            sites.append(
+                {
+                    "site_id": v.get("id"),
+                    "site_name": str(v.get("siteName") or v.get("venueName") or ""),
+                    "venue_name": str(v.get("venueName") or ""),
+                    "campus_name": str(v.get("campusName") or ""),
+                }
+            )
     return {
         "count": len(sites),
         "items": sites,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -143,7 +150,7 @@ def list_venue_slots(
         "site_id": site_id.strip(),
         "date": day,
         "data": data if isinstance(data, dict) else {},
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 

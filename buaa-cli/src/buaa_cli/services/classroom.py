@@ -176,9 +176,18 @@ def search_classroom(
     if date_str:
         base_params["search_time"] = date_str
 
-    _collect(YJAPI_SEARCH_URL, base_params)
+    first_err: Exception | None = None
+    try:
+        _collect(YJAPI_SEARCH_URL, base_params)
+    except Exception as exc:
+        first_err = exc
     if not merged:
-        _collect(LIVE_SEARCH_URL, base_params)
+        try:
+            _collect(LIVE_SEARCH_URL, base_params)
+        except Exception:
+            if first_err is not None:
+                raise first_err from None
+            raise
     if not merged and (title or teacher or course_code):
         _collect(SEARCHLIST_URL, {"title": title, "realname": teacher, "course_code": course_code, "page": page, "per_page": per_page})
 
@@ -186,7 +195,7 @@ def search_classroom(
         "query": {"title": title, "teacher": teacher, "course_code": course_code, "date": date_str},
         "count": len(merged),
         "items": merged,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -231,7 +240,7 @@ def fetch_classroom_detail(
         "course_id": course_id.strip(),
         "count": len(sessions),
         "sessions": sessions,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -261,7 +270,7 @@ def fetch_classroom_stream(
         "m3u8_urls": [u for u in streams if ".m3u8" in u.lower()],
         "mp4_urls": [u for u in streams if ".mp4" in u.lower()],
         "all_streams": streams,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -320,7 +329,7 @@ def fetch_classroom_transcript(
         "segment_count": len(segments),
         "markdown": md,
         "saved_to": saved_to,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -496,5 +505,5 @@ def fetch_classroom_ppt(
         "pptx_path": pptx_saved,
         "warnings": warnings,
         "timeline": timeline,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }

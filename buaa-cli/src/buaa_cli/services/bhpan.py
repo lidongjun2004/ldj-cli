@@ -130,7 +130,7 @@ def bhpan_ls(transport: BuaaTransport, *, docid: str | None = None, sort_by: str
         "file_count": len(files),
         "dirs": dirs,
         "files": files,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -149,7 +149,7 @@ def bhpan_stat(transport: BuaaTransport, *, docid: str) -> dict[str, Any]:
     return {
         "docid": docid.strip(),
         "stat": data,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 

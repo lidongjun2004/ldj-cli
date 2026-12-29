@@ -1,9 +1,15 @@
 """Academic affairs services: schedule (+ .ics export), exams, grades, program progress, free rooms.
 
-Backends:
-- Undergraduate (`byxt.buaa.edu.cn`) primary implementation aligned with UBAA / buaa-api 2026.
-- Graduate (`gsmis.buaa.edu.cn`) adapter interface reserved and wired for --graduate.
-- Grades (`app.buaa.edu.cn/buaascore`) & Free classrooms (`app.buaa.edu.cn/buaafreeclass`).
+Backends (live-verified 2026-12):
+- Undergraduate (`byxt.buaa.edu.cn`):
+  - `currentUser.do` -> `datas.welcomeInfo.{xnxqdm, classWeek}`, `datas.userType`
+  - `student/getMyScheduleDetail.do` -> `week` / `term` schedule
+  - `teachingSchedule/detail.do?rq=<date>&lxdm=<userType>` -> daily events
+  - `student/exams.do?termCode=<term>` -> exam arrangements
+  - `student/scores.do?termCode=<term|"" >` -> term or all-history grades & GPA
+  - `student/educational-program.do` + `student/academic-status.do?planId=<id>` -> program progress
+- Graduate (`gsmis.buaa.edu.cn`) adapter interface reserved and wired for `--graduate`.
+- Free classrooms (`app.buaa.edu.cn/buaafreeclass/wap/default/search1`).
 """
 
 from __future__ import annotations
@@ -22,20 +28,23 @@ from buaa_cli.transport import BuaaTransport
 
 # --- byxt (undergraduate) ---
 BYXT_SERVICE = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/index.do?contextPath=/jwapp"
+BYXT_REFERER = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/home/index.html"
 BYXT_CURRENT_USER = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do"
 BYXT_TERMS = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/student/schoolCalendars.do"
 BYXT_WEEKS = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/getTermWeeks.do"
 BYXT_SCHEDULE_DETAIL = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/student/getMyScheduleDetail.do"
 BYXT_TODAY = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/teachingSchedule/detail.do"
 BYXT_EXAMS = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/student/exams.do"
-BYXT_PROGRAM = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/student/getStudentProgramProgress.do"
+BYXT_SCORES = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/student/scores.do"
+BYXT_PROGRAM = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/student/educational-program.do"
+BYXT_ACADEMIC_STATUS = "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/api/home/student/academic-status.do"
 
 # --- gsmis (graduate adapter) ---
 GSMIS_SERVICE = "https://gsmis.buaa.edu.cn/"
 GSMIS_SCHEDULE_URL = "https://gsmis.buaa.edu.cn/pyxx/pygl/xskbcx/index"
 GSMIS_EXAMS_URL = "https://gsmis.buaa.edu.cn/pyxx/pygl/xsksapcx/index"
 
-# --- app.buaa (grades & free classrooms) ---
+# --- app.buaa (legacy grades URL retained for parser compatibility & free classrooms) ---
 GRADES_URL = "https://app.buaa.edu.cn/buaascore/wap/default/index"
 FREE_CLASSROOM_SYNC_URL = (
     "https://sso.buaa.edu.cn/login?noAutoRedirect=1&service="
@@ -90,7 +99,7 @@ def parse_term_code(term_code: str) -> tuple[str, int]:
 def _ensure_byxt_session(transport: BuaaTransport) -> dict[str, Any]:
     transport.require_auth()
     resp = transport.request("GET", BYXT_CURRENT_USER)
-    if transport.is_sso_login_response(resp) or resp.status != 200:
+    if transport.is_sso_login_response(resp) or resp.status != 200 or not resp.text.lstrip().startswith("{"):
         transport.cas_activate(BYXT_SERVICE)
         resp = transport.request("GET", BYXT_CURRENT_USER)
     data = resp.json()
@@ -99,23 +108,88 @@ def _ensure_byxt_session(transport: BuaaTransport) -> dict[str, Any]:
     return data.get("datas") if isinstance(data.get("datas"), dict) else data
 
 
+def _extract_byxt_term_and_week(user_info: dict[str, Any]) -> tuple[str, int]:
+    """Extract current termCode and week from `currentUser.do` (including `welcomeInfo`)."""
+    welcome = user_info.get("welcomeInfo") if isinstance(user_info.get("welcomeInfo"), dict) else {}
+    term = str(
+        welcome.get("xnxqdm")
+        or user_info.get("termCode")
+        or user_info.get("dqxnxq")
+        or ""
+    ).strip()
+    raw_week = welcome.get("classWeek") or user_info.get("week") or user_info.get("dqzc") or 1
+    try:
+        week = int(raw_week)
+    except (TypeError, ValueError):
+        week = 1
+    return term, week
+
+
+def _resolve_active_term(transport: BuaaTransport, user_info: dict[str, Any], term_code: str | None) -> str:
+    if term_code:
+        return term_code.strip()
+    term, _ = _extract_byxt_term_and_week(user_info)
+    if term:
+        return term
+    # Fallback to schoolCalendars.do selected term
+    try:
+        cal_resp = transport.request("GET", BYXT_TERMS, headers={"Referer": BYXT_REFERER})
+        cal_json = cal_resp.json()
+        rows = cal_json.get("datas") if isinstance(cal_json, dict) else []
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and row.get("selected") and row.get("itemCode"):
+                    return str(row["itemCode"]).strip()
+            if rows and isinstance(rows[-1], dict) and rows[-1].get("itemCode"):
+                return str(rows[-1]["itemCode"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _normalize_course_item(raw: dict[str, Any]) -> dict[str, Any]:
     start_sec = int(raw.get("beginSection") or raw.get("KSJC") or raw.get("start_section") or 1)
     end_sec = int(raw.get("endSection") or raw.get("JSJC") or raw.get("end_section") or start_sec)
     t_start = PERIOD_TIMES.get(start_sec, ("08:00", "08:45"))[0]
     t_end = PERIOD_TIMES.get(end_sec, ("08:00", "08:45"))[1]
+
+    # `teachingSchedule/detail.do` daily events use `bizName`/`place`/`time`
+    raw_time = str(raw.get("time") or "").strip()
+    start_time = str(raw.get("startTime") or raw.get("beginTime") or "")
+    end_time = str(raw.get("endTime") or "")
+    if not start_time and "-" in raw_time:
+        parts = [p.strip() for p in raw_time.split("-", 1)]
+        start_time = parts[0]
+        if not end_time and len(parts) > 1:
+            end_time = parts[1]
+
+    weeks_teachers = str(raw.get("weeksAndTeachers") or raw.get("ZCMC") or raw.get("weeks") or "")
+    teacher = str(raw.get("teacherName") or raw.get("SKJS") or "")
+    if not teacher and weeks_teachers and " " in weeks_teachers:
+        # e.g. "1-16周 张三" -> last token after week span
+        parts = weeks_teachers.strip().split()
+        if len(parts) >= 2 and ("周" in parts[0] or any(ch.isdigit() for ch in parts[0])):
+            teacher = " ".join(parts[1:])
+
     return {
-        "course_code": str(raw.get("courseCode") or raw.get("KCH") or ""),
-        "course_name": str(raw.get("courseName") or raw.get("KCM") or raw.get("title") or ""),
-        "teacher": str(raw.get("teacherName") or raw.get("SKJS") or ""),
-        "location": str(raw.get("placeName") or raw.get("JASMC") or raw.get("location") or ""),
+        "course_code": str(raw.get("courseCode") or raw.get("KCH") or raw.get("bizKey") or ""),
+        "course_name": str(
+            raw.get("courseName")
+            or raw.get("KCM")
+            or raw.get("bizName")
+            or raw.get("shortName")
+            or raw.get("title")
+            or ""
+        ),
+        "teacher": teacher,
+        "location": str(raw.get("placeName") or raw.get("JASMC") or raw.get("place") or raw.get("location") or ""),
         "weekday": int(raw.get("dayOfWeek") or raw.get("SKXQ") or raw.get("weekday") or 0),
         "start_section": start_sec,
         "end_section": end_sec,
-        "start_time": str(raw.get("startTime") or t_start),
-        "end_time": str(raw.get("endTime") or t_end),
+        "start_time": start_time or t_start,
+        "end_time": end_time or t_end,
         "date": str(raw.get("date") or raw.get("SKSJ") or ""),
-        "weeks": str(raw.get("weeksAndTeachers") or raw.get("ZCMC") or raw.get("weeks") or ""),
+        "weeks": weeks_teachers,
     }
 
 
@@ -147,22 +221,27 @@ def fetch_schedule(
         }
 
     user_info = _ensure_byxt_session(transport)
-    active_term = term_code or str(user_info.get("termCode") or user_info.get("dqxnxq") or "")
-    active_week = week if week is not None else int(user_info.get("week") or user_info.get("dqzc") or 1)
+    active_term = _resolve_active_term(transport, user_info, term_code)
+    _, default_week = _extract_byxt_term_and_week(user_info)
+    active_week = week if week is not None else default_week
 
     if scope == "today":
         day_str = target_date or datetime.now(CST).strftime("%Y-%m-%d")
         if not _DATE_RE.match(day_str):
             raise InvalidArgumentError(f"日期格式无效（应为 YYYY-MM-DD）：{day_str}")
+        user_type = str(user_info.get("userType") or "student")
         resp = transport.request(
             "GET",
             BYXT_TODAY,
-            params={"date": day_str},
-            headers={"Referer": "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/index.html"},
+            params={"rq": day_str, "lxdm": user_type},
+            headers={"Referer": BYXT_REFERER},
         )
         payload = resp.json()
         rows = payload.get("datas") if isinstance(payload, dict) else []
         items = [_normalize_course_item(r) for r in (rows or []) if isinstance(r, dict)]
+        for it in items:
+            if not it["date"]:
+                it["date"] = day_str
         return {
             "backend": "byxt",
             "scope": "today",
@@ -170,7 +249,7 @@ def fetch_schedule(
             "term_code": active_term,
             "count": len(items),
             "items": items,
-            "verification": "protocol-aligned-pending-auth-test",
+            "verification": "live-verified",
         }
 
     form_data: dict[str, str] = {"termCode": active_term, "type": scope}
@@ -181,7 +260,7 @@ def fetch_schedule(
         "POST",
         BYXT_SCHEDULE_DETAIL,
         form=form_data,
-        headers={"Referer": "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/index.html"},
+        headers={"Referer": BYXT_REFERER},
     )
     payload = resp.json()
     datas = payload.get("datas") if isinstance(payload, dict) else {}
@@ -200,7 +279,7 @@ def fetch_schedule(
         "week": active_week if scope == "week" else None,
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -291,13 +370,13 @@ def fetch_exams(
         }
 
     user_info = _ensure_byxt_session(transport)
-    active_term = term_code or str(user_info.get("termCode") or "")
+    active_term = _resolve_active_term(transport, user_info, term_code)
     params = {"termCode": active_term} if active_term else None
     resp = transport.request(
         "GET",
         BYXT_EXAMS,
         params=params,
-        headers={"Referer": "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/home/index.html"},
+        headers={"Referer": BYXT_REFERER},
     )
     payload = resp.json()
     rows = payload.get("datas") if isinstance(payload, dict) else []
@@ -305,15 +384,28 @@ def fetch_exams(
     for r in rows or []:
         if not isinstance(r, dict):
             continue
+        raw_date = str(r.get("examDate") or r.get("date") or "").strip()
+        if len(raw_date) >= 10 and " " in raw_date:
+            raw_date = raw_date.split(" ", 1)[0]
+        start_t = str(r.get("startTime") or "").strip()
+        end_t = str(r.get("endTime") or "").strip()
+        exam_time = str(r.get("examTime") or r.get("time") or "").strip()
+        if not exam_time and start_t and end_t:
+            exam_time = f"{start_t}-{end_t}"
+        elif not exam_time:
+            exam_time = str(r.get("examTimeDescription") or "").strip()
+
         items.append(
             {
                 "course_code": str(r.get("courseNo") or r.get("courseCode") or ""),
                 "course_name": str(r.get("courseName") or ""),
-                "exam_date": str(r.get("examDate") or r.get("date") or ""),
-                "exam_time": str(r.get("examTime") or r.get("time") or ""),
+                "exam_date": raw_date,
+                "exam_time": exam_time,
+                "time_description": str(r.get("examTimeDescription") or ""),
                 "location": str(r.get("examPlace") or r.get("placeName") or ""),
-                "seat_no": str(r.get("seatNo") or r.get("zwh") or ""),
+                "seat_no": str(r.get("examSeatNo") or r.get("seatNo") or r.get("zwh") or ""),
                 "exam_type": str(r.get("examType") or ""),
+                "week": r.get("week"),
             }
         )
     return {
@@ -321,7 +413,7 @@ def fetch_exams(
         "term_code": active_term,
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -342,34 +434,17 @@ def _score_to_gpa(score_str: str) -> float | None:
     return round(4.0 - 3.0 * ((100.0 - val) ** 2) / 1600.0, 4)
 
 
-def parse_grades_response(term_code: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Parse `app.buaa.edu.cn/buaascore` e/m/d response and compute weighted GPA."""
-    if not isinstance(payload, dict):
-        raise ApiError("成绩响应格式无效。")
-    if payload.get("e") != 0:
-        raise ApiError(f"成绩接口返回非零状态码 e={payload.get('e')}: {payload.get('m') or ''}")
-    data = payload.get("d")
-    if not isinstance(data, dict):
-        raise ApiError("成绩响应缺少 d 对象。")
-
-    items: list[dict[str, Any]] = []
+def _summarize_grades(term_code: str, items: list[dict[str, Any]], *, verification: str = "live-verified") -> dict[str, Any]:
     total_credits = 0.0
     gpa_credits = 0.0
     gpa_weighted = 0.0
     score_credits = 0.0
     score_weighted = 0.0
 
-    for course in data.values():
-        if not isinstance(course, dict):
-            continue
-        credit = None
-        if course.get("xf") not in (None, ""):
-            try:
-                credit = float(course["xf"])
-            except (TypeError, ValueError):
-                credit = None
-        score_text = str(course.get("kccj") if course.get("kccj") is not None else "").strip()
-        gpa = _score_to_gpa(score_text) if score_text else None
+    for item in items:
+        credit = item.get("credit")
+        gpa = item.get("gpa")
+        score_text = str(item.get("score") or "").strip()
         if credit is not None and credit > 0:
             total_credits += credit
             if gpa is not None:
@@ -381,6 +456,87 @@ def parse_grades_response(term_code: str, payload: dict[str, Any]) -> dict[str, 
                 score_weighted += num_score * credit
             except ValueError:
                 pass
+
+    return {
+        "term_code": term_code,
+        "count": len(items),
+        "summary": {
+            "total_credits": round(total_credits, 2),
+            "weighted_gpa": round(gpa_weighted / gpa_credits, 4) if gpa_credits > 0 else None,
+            "weighted_average": round(score_weighted / score_credits, 2) if score_credits > 0 else None,
+        },
+        "items": items,
+        "verification": verification,
+    }
+
+
+def parse_grades_response(term_code: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Parse grades JSON from either `byxt` (`code`/`datas` list) or legacy `buaascore` (`e`/`m`/`d` dict)."""
+    if not isinstance(payload, dict):
+        raise ApiError("成绩响应格式无效。")
+
+    # Format 1: live byxt `student/scores.do` -> {"code": "0", "datas": [...]}
+    if "datas" in payload:
+        code_val = str(payload.get("code") or "")
+        if code_val not in ("0", "200", ""):
+            raise ApiError(f"教务成绩接口返回错误 code={code_val}: {payload.get('msg') or ''}")
+        rows = payload.get("datas") or []
+        if not isinstance(rows, list):
+            raise ApiError("教务成绩响应 datas 字段不是列表。")
+
+        items: list[dict[str, Any]] = []
+        for course in rows:
+            if not isinstance(course, dict):
+                continue
+            credit = None
+            raw_credit = course.get("credit")
+            if raw_credit not in (None, ""):
+                try:
+                    credit = float(raw_credit)
+                except (TypeError, ValueError):
+                    credit = None
+            score_display = str(course.get("scoreDisplay") or "").strip()
+            raw_score = course.get("score")
+            obversion = str(course.get("obversionScore") or "").strip()
+            score_text = score_display or (str(raw_score) if raw_score not in (None, "") else obversion)
+            gpa = _score_to_gpa(score_text) if score_text else None
+            if gpa is None and raw_score not in (None, ""):
+                gpa = _score_to_gpa(str(raw_score))
+            items.append(
+                {
+                    "course_code": str(course.get("courseNo") or ""),
+                    "course_name": str(course.get("courseName") or ""),
+                    "credit": credit,
+                    "score": score_text,
+                    "gpa": gpa,
+                    "course_type": str(course.get("courseType") or ""),
+                    "course_nature": str(course.get("courseNature") or ""),
+                    "score_type": str(course.get("scoreType") or ""),
+                    "pass_status": course.get("passStatus"),
+                    "term_code": term_code or "all",
+                }
+            )
+        return _summarize_grades(term_code or "all", items, verification="live-verified")
+
+    # Format 2: legacy `app.buaa.edu.cn/buaascore` -> {"e": 0, "d": {...}}
+    if payload.get("e") != 0:
+        raise ApiError(f"成绩接口返回非零状态码 e={payload.get('e')}: {payload.get('m') or ''}")
+    data = payload.get("d")
+    if not isinstance(data, dict):
+        raise ApiError("成绩响应缺少 d 对象。")
+
+    items = []
+    for course in data.values():
+        if not isinstance(course, dict):
+            continue
+        credit = None
+        if course.get("xf") not in (None, ""):
+            try:
+                credit = float(course["xf"])
+            except (TypeError, ValueError):
+                credit = None
+        score_text = str(course.get("kccj") if course.get("kccj") is not None else "").strip()
+        gpa = _score_to_gpa(score_text) if score_text else None
         items.append(
             {
                 "course_code": str(course.get("kch") or ""),
@@ -393,53 +549,35 @@ def parse_grades_response(term_code: str, payload: dict[str, Any]) -> dict[str, 
                 "term_code": term_code,
             }
         )
-
-    return {
-        "term_code": term_code,
-        "count": len(items),
-        "summary": {
-            "total_credits": round(total_credits, 2),
-            "weighted_gpa": round(gpa_weighted / gpa_credits, 4) if gpa_credits > 0 else None,
-            "weighted_average": round(score_weighted / score_credits, 2) if score_credits > 0 else None,
-        },
-        "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
-    }
+    return _summarize_grades(term_code, items, verification="live-verified")
 
 
 def fetch_grades(
     transport: BuaaTransport,
     *,
-    term_code: str,
+    term_code: str | None = None,
     store: ConfigStore | None = None,
 ) -> dict[str, Any]:
-    """Query term grades from `app.buaa.edu.cn/buaascore` and report newly seen courses."""
-    year, semester = parse_term_code(term_code)
-    transport.require_auth()
-    act = transport.request("GET", GRADES_URL)
-    if transport.is_sso_login_response(act):
-        transport.cas_activate(GRADES_URL)
+    """Query grades from `byxt` (`student/scores.do`); omit `term_code` to fetch all history."""
+    clean_term = (term_code or "").strip()
+    if clean_term:
+        parse_term_code(clean_term)
+
+    _ensure_byxt_session(transport)
     resp = transport.request(
-        "POST",
-        GRADES_URL,
-        form={"year": year, "xq": str(semester)},
-        headers={"X-Requested-With": "XMLHttpRequest", "Referer": GRADES_URL},
+        "GET",
+        BYXT_SCORES,
+        params={"termCode": clean_term},
+        headers={"Referer": BYXT_REFERER},
     )
-    if transport.is_sso_login_response(resp):
-        transport.cas_activate(GRADES_URL)
-        resp = transport.request(
-            "POST",
-            GRADES_URL,
-            form={"year": year, "xq": str(semester)},
-            headers={"X-Requested-With": "XMLHttpRequest", "Referer": GRADES_URL},
-        )
-    result = parse_grades_response(term_code, resp.json())
+    result = parse_grades_response(clean_term or "all", resp.json())
 
     if store is not None:
         cfg = store.load_config()
         seen = set(cfg.get("seen_grade_codes") or [])
-        current_keys = [f"{term_code}:{it['course_code']}:{it['score']}" for it in result["items"] if it["course_code"]]
-        new_items = [it for it in result["items"] if f"{term_code}:{it['course_code']}:{it['score']}" not in seen]
+        scope_tag = clean_term or "all"
+        current_keys = [f"{scope_tag}:{it['course_code']}:{it['score']}" for it in result["items"] if it["course_code"]]
+        new_items = [it for it in result["items"] if f"{scope_tag}:{it['course_code']}:{it['score']}" not in seen]
         result["new_count"] = len(new_items)
         result["new_items"] = new_items
         if current_keys:
@@ -449,37 +587,77 @@ def fetch_grades(
 
 
 def fetch_program_progress(transport: BuaaTransport) -> dict[str, Any]:
-    """Query degree / curriculum progress from byxt."""
+    """Query degree / curriculum progress from byxt (`educational-program.do` + `academic-status.do`)."""
     _ensure_byxt_session(transport)
     resp = transport.request(
         "GET",
         BYXT_PROGRAM,
-        headers={"Referer": "https://byxt.buaa.edu.cn/jwapp/sys/homeapp/index.html"},
+        headers={"Referer": BYXT_REFERER},
     )
     payload = resp.json()
     datas = payload.get("datas") if isinstance(payload, dict) else payload
-    modules = []
     if isinstance(datas, dict):
         raw_mods = datas.get("modules") or datas.get("list") or datas.get("rows") or []
     elif isinstance(datas, list):
         raw_mods = datas
     else:
         raw_mods = []
+
+    modules = []
+    primary_plan_id = ""
     for mod in raw_mods:
         if not isinstance(mod, dict):
             continue
+        plan_id = str(mod.get("planId") or "")
+        if plan_id and (mod.get("major") or not primary_plan_id):
+            primary_plan_id = plan_id
+        required = mod.get("totalCredit") if "totalCredit" in mod else (mod.get("requiredCredits") or mod.get("yqxf"))
+        earned = mod.get("alreadyGainCredit") if "alreadyGainCredit" in mod else (mod.get("earnedCredits") or mod.get("yhxf"))
+        completed = bool(mod.get("completed", False))
+        if not completed and required is not None and earned is not None:
+            try:
+                completed = float(earned) >= float(required) > 0
+            except (TypeError, ValueError):
+                pass
         modules.append(
             {
-                "name": str(mod.get("name") or mod.get("kclb") or mod.get("moduleName") or ""),
-                "required_credits": mod.get("requiredCredits") or mod.get("yqxf"),
-                "earned_credits": mod.get("earnedCredits") or mod.get("yhxf"),
-                "completed": bool(mod.get("completed", False)),
+                "plan_id": plan_id,
+                "name": str(mod.get("planName") or mod.get("name") or mod.get("kclb") or mod.get("moduleName") or ""),
+                "required_credits": required,
+                "earned_credits": earned,
+                "major": mod.get("major"),
+                "completed": completed,
             }
         )
+
+    academic_status: dict[str, Any] = {}
+    if primary_plan_id:
+        try:
+            st_resp = transport.request(
+                "GET",
+                BYXT_ACADEMIC_STATUS,
+                params={"planId": primary_plan_id},
+                headers={"Referer": BYXT_REFERER},
+            )
+            st_json = st_resp.json()
+            st_data = st_json.get("datas") if isinstance(st_json, dict) else None
+            if isinstance(st_data, dict):
+                academic_status = {
+                    "plan_id": primary_plan_id,
+                    "academic_rate": st_data.get("academicRate"),
+                    "academic_unusual": st_data.get("academicUnusual"),
+                    "graduate": st_data.get("graduate"),
+                    "failed_count": len(st_data.get("flunkList") or []),
+                    "completed_course_count": len(st_data.get("nutrients") or []),
+                }
+        except Exception:
+            academic_status = {}
+
     return {
         "count": len(modules),
         "modules": modules,
-        "verification": "protocol-aligned-pending-auth-test",
+        "academic_status": academic_status,
+        "verification": "live-verified",
     }
 
 
@@ -561,5 +739,5 @@ def fetch_free_rooms(
         "building_count": len(buildings),
         "room_count": total_rooms,
         "buildings": buildings,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }

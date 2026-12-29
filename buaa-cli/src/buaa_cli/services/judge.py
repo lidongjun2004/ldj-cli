@@ -1,8 +1,12 @@
 """BUAA Judge / Xiji (`judge.buaa.edu.cn`) courses and homework parser.
 
-Off-campus requires Wengine WebVPN (`INTRANET_WEBVPN_FALLBACK_HOSTS` handles
-transparent fallback in `auto` mode). Per UBAA parity, course selection is
-session-stateful on Judge, so homework scraping executes serially per course.
+Live-verified 2026-12 protocol:
+- Off-campus routes transparently via Wengine WebVPN (`INTRANET_WEBVPN_FALLBACK_HOSTS`)
+  using direct SSO ticket exchange followed by WebVPN ticket redemption.
+- Course selection is session-stateful on Judge via `GET /courselist.jsp?courseID=<id>`,
+  so homework scraping executes serially per course.
+- Assignment list lives in the `assignment/index.jsp` sidebar (`assignID=<id>` links),
+  with table-row fallback for legacy views.
 """
 
 from __future__ import annotations
@@ -16,16 +20,20 @@ from buaa_cli.transport import BuaaTransport
 
 JUDGE_BASE = "https://judge.buaa.edu.cn"
 JUDGE_COURSELIST_URL = f"{JUDGE_BASE}/courselist.jsp"
-JUDGE_SELECT_COURSE_URL = f"{JUDGE_BASE}/selectcourse.jsp"
+JUDGE_SELECT_COURSE_URL = f"{JUDGE_BASE}/courselist.jsp"
 JUDGE_ASSIGNMENT_URL = f"{JUDGE_BASE}/assignment/index.jsp"
 
 _COURSE_LINK_RE = re.compile(
     r'courseID=(\d+)["\'][^>]*>(.*?)</a>',
     re.I | re.S,
 )
+_SIDEBAR_ASSIGN_RE = re.compile(
+    r'<a\s+[^>]*href=["\'][^"\']*?assignID=(\d+)[^"\']*["\'][^>]*>(.*?)</a>',
+    re.I | re.S,
+)
 _TR_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.I | re.S)
 _TD_RE = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.I | re.S)
-_ASSIGN_ID_RE = re.compile(r"assignmentID=(\d+)", re.I)
+_ASSIGN_ID_RE = re.compile(r"(?:assignmentID|assignID)=(\d+)", re.I)
 
 
 def parse_judge_courses(html: str) -> list[dict[str, Any]]:
@@ -45,14 +53,42 @@ def parse_judge_courses(html: str) -> list[dict[str, Any]]:
 
 
 def parse_judge_assignments(html: str, *, course_id: str, course_name: str = "") -> list[dict[str, Any]]:
-    """Parse assignment table rows from Judge `assignment/index.jsp` HTML."""
+    """Parse assignment list from Judge `assignment/index.jsp` HTML (sidebar list or legacy table)."""
     items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    # Format 1: Modern Judge sidebar `list-group` links (`index.jsp?courseID=...&assignID=...`)
+    for match in _SIDEBAR_ASSIGN_RE.finditer(html):
+        aid = match.group(1).strip()
+        if aid in seen_ids:
+            continue
+        title = " ".join(strip_html(match.group(2)).split())
+        if not title or title in ("详细", "练习"):
+            continue
+        seen_ids.add(aid)
+        is_practice = "练习" in title and "不算入成绩" in title
+        items.append(
+            {
+                "assignment_id": aid,
+                "course_id": course_id,
+                "course_name": course_name,
+                "title": title,
+                "deadline": "",
+                "status": "练习" if is_practice else "已发布",
+                "submitted": False,
+                "source": "judge",
+            }
+        )
+
+    if items:
+        return items
+
+    # Format 2: Legacy table rows (`<tr><td>...</td>...</tr>`)
     for tr_m in _TR_RE.finditer(html):
         row_html = tr_m.group(1)
         cells = [strip_html(td) for td in _TD_RE.findall(row_html)]
         if len(cells) < 3:
             continue
-        # Skip header rows
         if cells[0] in ("名称", "作业名称", "Title", "序号") and any("截止" in c or "状态" in c for c in cells):
             continue
         aid_m = _ASSIGN_ID_RE.search(row_html)
@@ -99,7 +135,7 @@ def fetch_judge_courses(transport: BuaaTransport) -> dict[str, Any]:
         "count": len(courses),
         "items": courses,
         "route": resp.route,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -132,5 +168,5 @@ def fetch_judge_homework(
         "pending_only": pending_only,
         "count": len(all_items),
         "items": all_items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }

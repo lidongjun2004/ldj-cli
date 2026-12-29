@@ -3,11 +3,11 @@
 Strictly read-only query of today's classes and whether each class is already
 signed in. Never performs spoofed-location check-in or automated attendance.
 
-Implements the 2026-12-28 UBAA isolation fix for 8346/8347 `JSESSIONID` deadlock:
-- 8346 CAS bootstrap runs in a temporary isolated CookieJar so stale 8346
-  `JSESSIONID` never poisons 8347 or primary `session.json`.
-- On WebVPN, if 8346 returns HTTP 200 SPA without `loginName`, calls
-  `8347/app/common/get_timestamp.action` once to clear gateway 8346 session and retries.
+Live-verified 2026-12 flow:
+- 8346 CAS bootstrap runs via `transport.cas_activate` (direct SSO ticket -> WebVPN
+  redemption when off-campus) inside a dedicated isolated CookieJar so 8346
+  `JSESSIONID` never collides with 8347 or poisons primary `session.json`.
+- 8347 `login.action` & `get_stu_course_sched.action` run in their own isolated jar.
 """
 
 from __future__ import annotations
@@ -33,24 +33,30 @@ def _extract_login_name(url: str) -> str:
     return (qs.get("loginName") or [""])[0]
 
 
-def _resolve_iclass_session(transport: BuaaTransport) -> tuple[str, str]:
-    """Bootstrap iClass 8346 -> 8347 and return `(user_id, session_id)`."""
-    transport.require_auth()
-
-    # Copy non-iclass cookies into an isolated jar to avoid 8346/8347 JSESSIONID collision
+def _build_isolated_jar(transport: BuaaTransport) -> http.cookiejar.CookieJar:
+    """Clone non-iclass cookies so 8346/8347 JSESSIONIDs stay strictly isolated."""
     isolated = http.cookiejar.CookieJar()
     for slot in ("direct", "webvpn"):
         for c in transport.jar(slot):
-            if c.domain.lstrip(".").lower() != "iclass.buaa.edu.cn":
+            if "iclass.buaa.edu.cn" not in c.domain.lstrip(".").lower():
                 isolated.set_cookie(c)
+    return isolated
 
-    resp = transport.request("GET", ICLASS_8346_ENTRY, follow_redirects=True, isolated_jar=isolated)
+
+def _resolve_iclass_session(
+    transport: BuaaTransport,
+) -> tuple[str, str, http.cookiejar.CookieJar]:
+    """Bootstrap iClass 8346 -> 8347 and return `(user_id, session_id, jar_8347)`."""
+    transport.require_auth()
+
+    jar_8346 = _build_isolated_jar(transport)
+    resp = transport.cas_activate(ICLASS_8346_ENTRY, isolated_jar=jar_8346)
     login_name = _extract_login_name(resp.logical_url)
 
     # WebVPN 8346 deadlock recovery: touch 8347 get_timestamp once and retry 8346
     if not login_name and resp.route == "webvpn" and resp.status == 200:
         transport.request("GET", ICLASS_8347_TIMESTAMP, route="webvpn", follow_redirects=False)
-        resp = transport.request("GET", ICLASS_8346_ENTRY, route="webvpn", follow_redirects=True)
+        resp = transport.cas_activate(ICLASS_8346_ENTRY, route="webvpn", isolated_jar=_build_isolated_jar(transport))
         login_name = _extract_login_name(resp.logical_url)
 
     if not login_name:
@@ -58,11 +64,12 @@ def _resolve_iclass_session(transport: BuaaTransport) -> tuple[str, str]:
             raise AuthExpiredError("智慧教室 SSO 会话已过期。", hint="请执行 buaa-cli auth login。")
         raise ApiError("智慧教室 8346 引导未返回 loginName 参数（可能需要校园网或 WebVPN）。")
 
+    jar_8347 = _build_isolated_jar(transport)
     login_resp = transport.request(
         "GET",
         ICLASS_8347_LOGIN,
         params={"phone": login_name, "password": "", "verificationType": "2", "verificationUrl": ""},
-        isolated_jar=isolated,
+        isolated_jar=jar_8347,
     )
     payload = login_resp.json()
     if not isinstance(payload, dict) or str(payload.get("STATUS")) not in ("0", "200"):
@@ -72,7 +79,7 @@ def _resolve_iclass_session(transport: BuaaTransport) -> tuple[str, str]:
     session_id = str(result.get("sessionId") or "")
     if not user_id or not session_id:
         raise ApiError("智慧教室业务登录缺少 id 或 sessionId。")
-    return user_id, session_id
+    return user_id, session_id, jar_8347
 
 
 def parse_iclass_today(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -101,6 +108,8 @@ def parse_iclass_today(payload: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "schedule_id": str(row.get("id") or ""),
                 "course_name": str(row.get("courseName") or ""),
+                "teacher": str(row.get("teacherName") or ""),
+                "classroom": str(row.get("classroomName") or ""),
                 "begin_time": str(row.get("classBeginTime") or ""),
                 "end_time": str(row.get("classEndTime") or ""),
                 "signed": signed,
@@ -117,13 +126,14 @@ def fetch_iclass_today(
     date_str: str | None = None,
 ) -> dict[str, Any]:
     """Query today's iClass classes and read-only check-in status."""
-    user_id, session_id = _resolve_iclass_session(transport)
+    user_id, session_id, jar_8347 = _resolve_iclass_session(transport)
     compact_date = (date_str or datetime.now(CST).strftime("%Y-%m-%d")).replace("-", "")
     resp = transport.request(
         "GET",
         ICLASS_8347_TODAY,
         params={"id": user_id, "dateStr": compact_date},
         headers={"sessionId": session_id, "Accept": "application/json"},
+        isolated_jar=jar_8347,
     )
     items = parse_iclass_today(resp.json())
     return {
@@ -133,5 +143,5 @@ def fetch_iclass_today(
         "signed_count": sum(1 for x in items if x["signed"]),
         "unsigned_count": sum(1 for x in items if not x["signed"]),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }

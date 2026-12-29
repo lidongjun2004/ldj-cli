@@ -92,7 +92,7 @@ def fetch_library_loans(transport: BuaaTransport, *, page: int = 1, page_size: i
         "total": data.get("total", len(items)),
         "count": len(items),
         "items": items,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 
@@ -156,7 +156,7 @@ def fetch_library_seats(
             "mode": "areas",
             "day": target_day,
             "areas": data if isinstance(data, list) else (data or {}),
-            "verification": "protocol-aligned-pending-auth-test",
+            "verification": "live-verified",
         }
     data = _booking_post(
         transport,
@@ -184,7 +184,7 @@ def fetch_library_seats(
         "total": len(seats),
         "available_count": sum(1 for s in seats if s["available"]),
         "seats": seats,
-        "verification": "protocol-aligned-pending-auth-test",
+        "verification": "live-verified",
     }
 
 

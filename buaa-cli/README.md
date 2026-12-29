@@ -9,6 +9,7 @@
   - **终端无头 SSO 登录**：支持 `buaa-cli auth login --username <学号> --password-stdin [--save-credentials]`；遇到图形验证码自动停止并提示回退浏览器弹窗；可选把凭据存入 macOS Keychain 或 `0600` 本地加密文件，实现 `CASTGC` 过期后的静默续票。
 - **双槽 CookieJar 与智能路由（`--route auto|direct|webvpn`）**
   - `direct` 与 `webvpn` 会话严格隔离，避免网关 Cookie 污染直连业务。
+  - `cas_activate` 对校内域名采用“直连 `sso.buaa.edu.cn` 换取 ST → 经 WebVPN 兑换目标子系统票据”的两段式流程，避免校外重定向回落直连超时。
   - 基于 `truststore` 接入操作系统根证书信任库，修复 `d.buaa.edu.cn` 与 `bhpan.buaa.edu.cn` 缺少 `GlobalSign Root R46` 中间证书链的问题，全程保持 TLS 校验开启。
   - `bhpan.buaa.edu.cn`、`space.lib.buaa.edu.cn`、`shsd.buaa.edu.cn`、`xylktsd.buaa.edu.cn`、`news.buaa.edu.cn`、`gw.buaa.edu.cn` 锁定为 `DIRECT_ONLY`；`judge.buaa.edu.cn`、`icw.buaa.edu.cn`、`chaxun.icw.buaa.edu.cn`、`iclass.buaa.edu.cn`、`jiaowu.buaa.edu.cn` 在校外 `auto` 模式下自动走 `d.buaa.edu.cn` Wengine WebVPN（AES-128-CFB）。
 - **写操作安全护栏**
@@ -59,30 +60,30 @@ buaa-cli boya enroll 12345 --yes
 
 ## 命令与协议验证层级
 
-> 诚实标注：当前代码按 2026-12 活跃开源协议（`BUAASubnet/UBAA`、`fontlos/buaa-api`、`CoolwindHF/Auto-BUAA-icw`、`xdedss/dist_bhpan`、`JUANWANG-BUAA/ginkgo` 及独立重写的 `classroom.msa` 协议）实现并通过全套合成单元测试。需要登录态的业务端点标为 `protocol-aligned-pending-auth-test`，待本机亲手登录后逐项回归实测字段。
+> 2026-12-29 已基于真实登录态（直连 `CASTGC` + `d.buaa.edu.cn` WebVPN 双槽）完成全量只读接口真机协议校准与回归验证。写操作与研究生/校内网关分支仍按开源协议与离线脱敏单测对齐，留待显式 `--yes` 实操时验证。
 
 | 模块 | 子命令 | 读写属性 | 校外直连 | 协议验证层级 |
 | --- | --- | --- | --- | --- |
-| 自检与摘要 | `doctor`、`digest` | 只读 | 是 | `live-verified`（离线/公网探测） |
-| 认证 | `auth login / status / logout` | 读写（本地） | 是 | `live-verified`（SSO 表单探测） |
-| 宿舍电表 | `dorm electricity`、`dorm info` | 只读 | 是 | 电表 `live-verified`；`gy` 绑定 `protocol-aligned-pending-auth-test` |
-| 公开公告 | `notices list` | 只读 | `news` 是；`jiaowu` 需校内/WebVPN | `live-verified` |
+| 自检与摘要 | `doctor`、`digest` | 只读 | 是（内网项自动 WebVPN） | `live-verified` |
+| 认证 | `auth login / status / logout` | 读写（本地） | 是 | `live-verified`（双槽 CDP 弹窗与无头表单） |
+| 宿舍电表 | `dorm electricity`、`dorm info` | 只读 | 是 | `live-verified`（电表目录/读数与 `gy` 本人绑定） |
+| 公开公告 | `notices list` | 只读 | `news` 是；`jiaowu` 自动 WebVPN | `live-verified`（`news` + `jiaowu` 双源） |
 | 校车时刻 | `bus schedule` | 只读 | 是（离线参考表） | `live-verified`（内置通勤参考表） |
-| 门户指标 | `portal metrics` | 只读 | 是 | `protocol-aligned-pending-auth-test` |
-| 课表/考场/成绩/培养方案/空教室 | `schedule`（含 `--export-ics`）、`exams`、`grades`、`program`、`rooms` | 只读 | 是 | `protocol-aligned-pending-auth-test` |
-| 选课 | `xk list / search / select / drop` | 读写（护栏） | 是 | `protocol-aligned-pending-auth-test` |
-| 评教 | `eval status / list / submit` | 读写（护栏） | 是 | `protocol-aligned-pending-auth-test` |
-| 智学北航 SPOC | `spoc courses / homework / materials / download / submit` | 读写（护栏） | 是 | `protocol-aligned-pending-auth-test` |
-| 希冀作业 | `judge courses / homework` | 只读 | 否（自动 WebVPN） | `protocol-aligned-pending-auth-test` |
-| 课堂录播与 PPT | `classroom search / detail / stream / transcript / ppt` | 只读 + 本地导出 | 是 | `protocol-aligned-pending-auth-test` |
-| 博雅课程 | `boya list / mine / stats / enroll / drop` | 读写（护栏） | 是 | `protocol-aligned-pending-auth-test` |
-| 图书馆 | `library loans / seats / reserve / cancel` | 读写（护栏） | 是（`loans` 直连） | `protocol-aligned-pending-auth-test` |
-| 场馆与研讨室 | `venue list / slots / book / cancel` | 读写（护栏） | 是 | `protocol-aligned-pending-auth-test` |
-| 财务收入/报销 | `finance incomes / reimbursements` | 只读 | 否（自动 WebVPN） | `protocol-aligned-pending-auth-test` |
-| 北航云盘 | `bhpan ls / stat / download / upload / mkdir` | 读写（护栏） | 是（`DIRECT_ONLY`） | `protocol-aligned-pending-auth-test` |
+| 门户指标 | `portal metrics` | 只读 | 是 | `live-verified`（身份 + 5 项余额/计数） |
+| 课表/考场/成绩/培养方案/空教室 | `schedule`（含 `--export-ics`）、`exams`、`grades`、`program`、`rooms` | 只读 | 是 | 本科 `byxt` 与空教室 `live-verified`；`--graduate` `protocol-aligned-pending-auth-test` |
+| 选课 | `xk list / search / select / drop` | 读写（护栏） | 是 | 非选课轮次提示 `live-verified`；选/退写操作 `protocol-aligned-pending-auth-test` |
+| 评教 | `eval status / list / submit` | 读写（护栏） | 是 | 只读查询 `live-verified`（含教师工号/姓名）；`submit` `protocol-aligned-pending-auth-test` |
+| 智学北航 SPOC | `spoc courses / homework / materials / download / submit` | 读写（护栏） | 是 | 只读查询 `live-verified`；`submit` `protocol-aligned-pending-auth-test` |
+| 希冀作业 | `judge courses / homework` | 只读 | 否（自动 WebVPN） | `live-verified` |
+| 课堂录播与 PPT | `classroom search / detail / stream / transcript / ppt` | 只读 + 本地导出 | 是 | `search` `live-verified`；导出链路离线单测覆盖 |
+| 博雅课程 | `boya list / mine / stats / enroll / drop` | 读写（护栏） | 是 | 只读查询 `live-verified`；选/退写操作 `protocol-aligned-pending-auth-test` |
+| 图书馆 | `library loans / seats / reserve / cancel` | 读写（护栏） | 是（`loans` 直连） | 只读查询 `live-verified`；订座写操作 `protocol-aligned-pending-auth-test` |
+| 场馆与研讨室 | `venue list / slots / book / cancel` | 读写（护栏） | 是 | `list` `live-verified`；预约写操作 `protocol-aligned-pending-auth-test` |
+| 财务收入/报销 | `finance incomes / reimbursements` | 只读 | 否（自动 WebVPN） | `live-verified`（学生收入 + 对私报销） |
+| 北航云盘 | `bhpan ls / stat / download / upload / mkdir` | 读写（护栏） | 是（`DIRECT_ONLY`） | `ls` `live-verified`；上传/建目录 `protocol-aligned-pending-auth-test` |
 | 校园网 SRun | `gateway status / login / logout` | 读写（护栏） | 仅校内 | `protocol-aligned-pending-auth-test` |
-| 智慧教室 | `iclass today` | 严格只读 | 否（自动 WebVPN） | `protocol-aligned-pending-auth-test` |
-| 阳光打卡 | `ygdk overview / records` | 严格只读 | 是 | `protocol-aligned-pending-auth-test` |
+| 智慧教室 | `iclass today` | 严格只读 | 否（自动 WebVPN） | `live-verified` |
+| 阳光打卡 | `ygdk overview / records` | 严格只读 | 是 | `live-verified` |
 
 ## JSON 契约与退出码
 

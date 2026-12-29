@@ -70,8 +70,11 @@ def run_digest(
 
     # Portal metrics, dormitory electricity & finance new incomes
     _safe("portal", lambda: portal.fetch_portal_metrics(transport))
-    if cfg.get("dorm"):
-        _safe("dorm_electricity", lambda: dorm.query_electricity(transport, store=store, campus=campus))
+    dorm_cfg = cfg.get("dorm")
+    if isinstance(dorm_cfg, dict) and dorm_cfg.get("meters"):
+        dorm_campus_raw = str(dorm_cfg.get("campus") or "")
+        dorm_campus = "xueyuanlu" if "学院路" in dorm_campus_raw else ("shahe" if "沙河" in dorm_campus_raw else campus)
+        _safe("dorm_electricity", lambda: dorm.query_electricity(transport, store=store, campus=dorm_campus))
     if include_intranet:
         _safe("finance_new_incomes", lambda: finance.fetch_finance_incomes(transport, store=store, only_new=True))
 

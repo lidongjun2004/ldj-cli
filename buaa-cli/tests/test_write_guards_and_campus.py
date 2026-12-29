@@ -241,7 +241,7 @@ def test_dorm_meter_suffix_and_campus_only_html(transport_factory: MockTransport
 def test_gateway_login_guard_before_password(transport_factory: MockTransportFactory) -> None:
     tr = transport_factory.build(lambda req: make_response(req["url"], status=200))
     with pytest.raises(WriteConfirmationError):
-        gateway.gateway_login(tr, username="23371100", password="", dry_run=False, yes=False)
+        gateway.gateway_login(tr, username="SYNTH0001", password="", dry_run=False, yes=False)
 
 
 def test_portal_metrics_and_notices(transport_factory: MockTransportFactory) -> None:
@@ -295,6 +295,13 @@ def test_iclass_ygdk_bus_readonly_and_bhpan_mkdir(transport_factory: MockTranspo
 
     def _iclass_handler(req: dict) -> object:
         url = req["logical_url"]
+        if "sso.buaa.edu.cn/login" in url:
+            return make_response(
+                req["url"],
+                status=302,
+                route=req["route"],
+                headers={"Location": "https://iclass.buaa.edu.cn:8346/?type=jumpMyCenter&ticket=ST-IC"},
+            )
         if ":8346" in url:
             iclass_step["8346"] += 1
             if iclass_step["8346"] == 1:
@@ -362,6 +369,188 @@ def test_iclass_ygdk_bus_readonly_and_bhpan_mkdir(transport_factory: MockTranspo
     tr_bp.set_cookie("direct", CookieRecord(name="client.oauth2_token", value="BP_TOK", domain="bhpan.buaa.edu.cn"))
     mk = bhpan.bhpan_mkdir(tr_bp, parent_docid="gns://root", name="courses", yes=True)
     assert mk["executed"] is True and mk["docid"] == "gns://root/newdir"
+
+
+def test_live_calibrated_protocols_regression(
+    transport_factory: MockTransportFactory,
+) -> None:
+    """Cover 2026-12 live-calibrated endpoints: portal items/detail, eval bpdm/bpmc, xk notice, venue, finance reimb, ygdk unquote, dorm params."""
+    # 1. Portal two-step items + card balance + detail
+    def _portal_handler(req: dict) -> object:
+        url = req["logical_url"]
+        if "/personal/frontend/data/info" in url:
+            return make_response(url, json_data={"e": 0, "d": {"info": {"name": "示例同学", "xgh": "SYNTH001"}}})
+        if "/personal/frontend/data/items" in url:
+            return make_response(
+                url,
+                json_data={
+                    "e": 0,
+                    "d": {
+                        "data": [
+                            {"key": "card.balance", "id": "ID_CARD", "unit": "元"},
+                            {"key": "net.netFee", "id": "ID_NET", "unit": ""},
+                            {"key": "mail.unread", "id": "ID_MAIL", "unit": ""},
+                            {"key": "book.bookNum", "id": "ID_BOOK", "unit": ""},
+                            {"key": "wangPan.wangPan", "id": "ID_PAN", "unit": "G"},
+                        ]
+                    },
+                },
+            )
+        if "/buaa/frontend/card/balance" in url:
+            return make_response(url, json_data={"e": 0, "d": {"value": "12.34", "unit": "元"}})
+        if "/personal/frontend/data/detail" in url:
+            if "ID_NET" in url:
+                return make_response(url, json_data={"e": 0, "d": {"data": {"value": 25.0, "unit": ""}}})
+            if "ID_MAIL" in url:
+                return make_response(url, json_data={"e": 0, "d": {"data": {"value": "5", "unit": ""}}})
+            if "ID_BOOK" in url:
+                return make_response(url, json_data={"e": 0, "d": {"data": {"value": 0, "unit": ""}}})
+            if "ID_PAN" in url:
+                return make_response(url, json_data={"e": 0, "d": {"data": {"value": 80, "unit": "G"}}})
+        return make_response(url, status=404)
+
+    pm = portal.fetch_portal_metrics(transport_factory.build(_portal_handler))
+    assert pm["metrics"]["card_balance"]["value"] == "12.34"
+    assert pm["metrics"]["net_fee"]["value"] == 25.0
+    assert pm["metrics"]["cloud_remaining"]["unit"] == "G"
+
+    # 2. Eval real bpdm/bpmc & ypjcs/xypjcs + topic payload assembly
+    def _eval_handler(req: dict) -> object:
+        url = req["logical_url"]
+        if "sso.buaa.edu.cn/login" in url:
+            return make_response("https://spoc.buaa.edu.cn/pjxt/", text="ok")
+        if "listObtainPersonnelEvaluationTasks" in url:
+            return make_response(url, json_data={"result": {"list": [{"rwid": "RW1", "rwxnxq": "2026-20271"}]}})
+        if "getQuestionnaireListToTask" in url:
+            return make_response(url, json_data={"result": [{"wjid": "WJ1"}]})
+        if "getRequiredReviewsData" in url:
+            return make_response(
+                url,
+                json_data={
+                    "result": [
+                        {"kcdm": "C101", "kcmc": "示例课程A", "bpdm": "T001", "bpmc": "张老师", "ypjcs": 0, "xypjcs": 1, "rwh": "RWH1", "sxz": "SXZ1"},
+                        {"kcdm": "C102", "kcmc": "示例课程B", "bpdm": "T002", "bpmc": "李老师", "ypjcs": 1, "xypjcs": 1},
+                    ]
+                },
+            )
+        return make_response(url, status=404)
+
+    ev = evaluation.fetch_evaluation_tasks(transport_factory.build(_eval_handler))
+    assert ev["pending_count"] == 1
+    assert ev["completed_count"] == 1
+    assert ev["items"][0]["teacher_id"] == "T001"
+    assert ev["items"][0]["teacher_name"] == "张老师"
+
+    built = evaluation._build_pjxt_submit_body(
+        {
+            "pjxtWjWjbReturnEntity": {
+                "wjid": "WJ1",
+                "rwid": "RW1",
+                "wjzblist": [
+                    {
+                        "tklist": [
+                            {"tmid": "7541", "tmlx": "1", "tmxxlist": [{"tmxxid": "9180", "xxmc": "优秀", "xxfz": 9.5}, {"tmxxid": "9181", "xxmc": "良好", "xxfz": 7.5}]},
+                            {"tmid": "7548", "tmlx": "6", "tmxxlist": []},
+                        ]
+                    }
+                ],
+            },
+            "pjxtPjjgPjjgckb": [{"pjid": "P1", "bprdm": "T001", "kcdm": "C101"}],
+            "pjmap": {"RWID": "RW1"},
+        },
+        score_level="good",
+        comment="课程讲解清晰",
+    )
+    assert built["pjjglist"][0]["pjdf"] == 7.5
+    assert built["pjjglist"][0]["pjxxlist"][0]["xxdalist"] == ["9181"]
+
+    # 3. XK out-of-round graceful response
+    xk_tr = transport_factory.build(lambda r: make_response("https://byxk.buaa.edu.cn/xsxk/auth/cas", text="<html>学生不在选课轮次中，暂时不能登录</html>"))
+    xk_res = xk.list_selected_courses(xk_tr)
+    assert xk_res["in_round"] is False and xk_res["count"] == 0
+
+    # 4. Venue Domain=buaa.edu.cn cookie + data.content pagination
+    def _venue_handler(req: dict) -> object:
+        url = req["logical_url"]
+        if "sso.buaa.edu.cn/login" in url:
+            return make_response("https://cgyy.buaa.edu.cn/venue-zhjs", text="ok")
+        if url.endswith("/api/login"):
+            return make_response(url, json_data={"code": 200, "data": {"token": {"access_token": "CG_AT"}}})
+        if "/api/front/website/venues" in url:
+            return make_response(
+                url,
+                json_data={"code": 200, "data": {"content": [{"id": 107, "venueName": "研讨室A", "campusName": "学院路校区", "siteList": [{"id": 1, "siteName": "A101"}]}]}},
+            )
+        return make_response(url, status=404)
+
+    v_tr = transport_factory.build(_venue_handler)
+    v_tr.set_cookie("direct", CookieRecord(name="sso_buaa_zhjs_token", value="SSO_V", domain="buaa.edu.cn"))
+    v_res = venue.list_venues(v_tr)
+    assert v_res["count"] == 1 and v_res["items"][0]["site_name"] == "A101"
+
+    # 5. Finance reimbursements (/api-zhcx/bxkxx/getBxkdsList) + WebVPN Location unwrap
+    def _fin_handler(req: dict) -> object:
+        url = req["logical_url"]
+        if "sso.buaa.edu.cn/login" in url:
+            return make_response("http://icw.buaa.edu.cn/Newindex.aspx", route=req["route"], text="ok")
+        if "jump.aspx" in url:
+            return make_response(
+                url,
+                status=302,
+                route="webvpn",
+                headers={"Location": "https://d.buaa.edu.cn/https/77726476706e69737468656265737421f3ff4084323e26597d1fc7ae8d54227b06457e2a55a5/?Userid=U1&Cypt=C1&Stamp=S1"},
+            )
+        if "api-zhcx/login" in url:
+            return make_response(url, route="webvpn", json_data={"code": 200, "data": {"token": "JWT_FIN"}})
+        if "bxkxx/getBxkdsList" in url:
+            return make_response(
+                url,
+                route="webvpn",
+                json_data={"code": 200, "data": {"bxkdsList": [{"pzbh": "PZ001", "bz": "差旅报销", "je": 500.0, "statustext": "成功", "rq": "2026-12-20"}]}},
+            )
+        return make_response(url, status=404)
+
+    fin_r = finance.fetch_finance_reimbursements(transport_factory.build(_fin_handler))
+    assert fin_r["count"] == 1 and fin_r["items"][0]["order_no"] == "PZ001"
+
+    # 6. YGDK URL-encoded token unquote + Term/get + Clockin/getCount
+    def _yg_handler(req: dict) -> object:
+        url = req["logical_url"]
+        if "uc/api/oauth/index" in url:
+            return make_response("https://ygdk.buaa.edu.cn/#/home?code=C1", text="ok")
+        if "campusAppLogin" in url:
+            return make_response(url, json_data={"code": 1, "result": {"data": {"uid": 99, "token": "abc%2Bdef%3D"}}})
+        if "Classify/getList" in url:
+            assert b"token=abc%2Bdef%3D" in (req["body"] or b"")
+            return make_response(url, json_data={"code": 1, "result": {"list": [{"classify_id": 1, "name": "体育打卡"}]}})
+        if "Item/getList" in url:
+            return make_response(url, json_data={"code": 1, "result": {"list": [{"item_id": 2, "name": "跑步"}]}})
+        if "Term/get" in url:
+            return make_response(url, json_data={"code": 1, "result": {"name": "2026年秋季学期"}})
+        if "Clockin/getCount" in url:
+            return make_response(url, json_data={"code": 1, "result": {"term_count": 12, "term_num": 16}})
+        return make_response(url, status=404)
+
+    yg_ov = ygdk.fetch_ygdk_overview(transport_factory.build(_yg_handler))
+    assert yg_ov["term_name"] == "2026年秋季学期" and yg_ov["summary"]["term_count"] == 12
+
+    # 7. Dorm info clean query params (no malformed t=timestamp=...)
+    def _dorm_handler(req: dict) -> object:
+        url = req["logical_url"]
+        if "uc/api/oauth/index" in url:
+            return make_response("https://gy.buaa.edu.cn/wxweb/", text="ok")
+        if "caslogin" in url:
+            return make_response(url, json_data={"code": 0, "token": "GY_TOK"})
+        if "sys/user/info" in url:
+            return make_response(url, json_data={"user": {"username": "SYNTH001"}})
+        if "queryPersonDetailInfoByPersonsn" in url:
+            assert "t=timestamp=" not in url
+            assert "timestamp=" in url and "accessKey=" in url
+            return make_response(url, json_data={"code": 0, "personvo": {"dormitoryinfo": "示例校区-东区-01公寓-3层-301-1床", "bedCode": "B1"}})
+        return make_response(url, status=404)
+
+    d_info = dorm.fetch_dorm_info(transport_factory.build(_dorm_handler))
+    assert d_info["room"] == "301" and d_info["verification"] == "live-verified"
 
 
 def test_digest_gracefully_degrades_failed_sections(

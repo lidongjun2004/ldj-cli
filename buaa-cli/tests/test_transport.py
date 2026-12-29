@@ -95,3 +95,28 @@ def test_webvpn_redirect_unwraps_correctly(transport_factory: MockTransportFacto
     resp = tr.request("GET", "https://judge.buaa.edu.cn/start")
     assert resp.status == 200
     assert resp.logical_url == "https://bykc.buaa.edu.cn/done"
+
+
+def test_cas_activate_intranet_host_uses_direct_sso_then_webvpn(
+    transport_factory: MockTransportFactory,
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def _handler(req: dict) -> object:
+        calls.append((req["route"], req["logical_url"]))
+        if "sso.buaa.edu.cn/login" in req["logical_url"]:
+            return make_response(
+                req["url"],
+                status=302,
+                route=req["route"],
+                headers={"Location": "https://judge.buaa.edu.cn/?ticket=ST-MOCK"},
+            )
+        return make_response(req["url"], route=req["route"], text="ok")
+
+    tr = transport_factory.build(_handler, route="auto")
+    resp = tr.cas_activate("https://judge.buaa.edu.cn/")
+    assert resp.status == 200
+    assert calls[0][0] == "direct"
+    assert "sso.buaa.edu.cn/login" in calls[0][1]
+    assert calls[1][0] == "webvpn"
+    assert "judge.buaa.edu.cn/?ticket=ST-MOCK" in calls[1][1]
