@@ -41,9 +41,9 @@ dev = [
 wechat-cli = "wechat_cli.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/lidongjun2004/wechat-cli"
-Repository = "https://github.com/lidongjun2004/wechat-cli"
-Issues = "https://github.com/lidongjun2004/wechat-cli/issues"
+Homepage = "https://github.com/lidongjun2004/ldj-cli/tree/main/wechat-cli"
+Repository = "https://github.com/lidongjun2004/ldj-cli"
+Issues = "https://github.com/lidongjun2004/ldj-cli/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/wechat_cli"]

@@ -27,9 +27,9 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/lidongjun2004/x-cli"
-Repository = "https://github.com/lidongjun2004/x-cli"
-Issues = "https://github.com/lidongjun2004/x-cli/issues"
+Homepage = "https://github.com/lidongjun2004/ldj-cli/tree/main/x-cli"
+Repository = "https://github.com/lidongjun2004/ldj-cli"
+Issues = "https://github.com/lidongjun2004/ldj-cli/issues"
 
 [project.scripts]
 x-cli = "x_cli.cli:main"

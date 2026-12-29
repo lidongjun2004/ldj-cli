@@ -27,7 +27,9 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Repository = "https://github.com/lidongjun2004/xhs-cli"
+Homepage = "https://github.com/lidongjun2004/ldj-cli/tree/main/xhs-cli"
+Repository = "https://github.com/lidongjun2004/ldj-cli"
+Issues = "https://github.com/lidongjun2004/ldj-cli/issues"
 
 [project.scripts]
 xhs-cli = "xhs_cli.cli:main"

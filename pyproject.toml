@@ -9,6 +9,11 @@ authors = [
   { name = "lidongjun2004", email = "litongjun20040927@outlook.com" },
 ]
 
+[project.urls]
+Homepage = "https://github.com/lidongjun2004/ldj-cli"
+Repository = "https://github.com/lidongjun2004/ldj-cli"
+Issues = "https://github.com/lidongjun2004/ldj-cli/issues"
+
 [dependency-groups]
 dev = [
   "pytest>=8.3.0",

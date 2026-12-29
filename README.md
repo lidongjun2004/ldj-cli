@@ -27,9 +27,12 @@
 
 需要 Python 3.11+（`wechat-cli` 兼容 3.10+）和 [`uv`](https://docs.astral.sh/uv/)。
 
-在仓库根目录按需全局安装（可编辑模式）：
+克隆仓库并在根目录按需全局安装（可编辑模式）：
 
 ```bash
+git clone https://github.com/lidongjun2004/ldj-cli.git
+cd ldj-cli
+
 uv tool install --reinstall --editable --with pilk ./wechat-cli
 uv tool install --reinstall --editable ./mail-cli
 uv tool install --reinstall --editable ./bili-cli

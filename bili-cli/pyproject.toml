@@ -29,7 +29,9 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/lidongjun2004/bili-cli"
+Homepage = "https://github.com/lidongjun2004/ldj-cli/tree/main/bili-cli"
+Repository = "https://github.com/lidongjun2004/ldj-cli"
+Issues = "https://github.com/lidongjun2004/ldj-cli/issues"
 
 [project.scripts]
 bili-cli = "bili_cli.cli:main"

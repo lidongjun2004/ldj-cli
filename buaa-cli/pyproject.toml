@@ -35,6 +35,11 @@ ppt = [
   "python-pptx>=1.0.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/lidongjun2004/ldj-cli/tree/main/buaa-cli"
+Repository = "https://github.com/lidongjun2004/ldj-cli"
+Issues = "https://github.com/lidongjun2004/ldj-cli/issues"
+
 [project.scripts]
 buaa-cli = "buaa_cli.cli:main"
 

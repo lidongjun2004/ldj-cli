@@ -26,6 +26,11 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/lidongjun2004/ldj-cli/tree/main/mail-cli"
+Repository = "https://github.com/lidongjun2004/ldj-cli"
+Issues = "https://github.com/lidongjun2004/ldj-cli/issues"
+
 [project.scripts]
 mail-cli = "mail_cli.cli:main"
 
