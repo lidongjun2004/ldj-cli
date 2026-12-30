@@ -673,6 +673,8 @@ def test_v2_final_taxonomy_12_expenses_6_incomes_interest_exclusion_and_tags(tmp
     # All 12 active expense categories + expected default tags
     expense_cases = [
         ("老成都面馆", "饮食", ["老成都"]),
+        ("消费支付宝-新派（上海）餐饮管理有限公司", "饮食", ["海底捞"]),
+        ("新派餐饮门店", "饮食", ["海底捞"]),
         ("星巴克臻选", "饮食", ["星巴克"]),
         ("7-11便利店", "饮食", ["7-11"]),
         ("野人先生冰淇淋", "饮食", ["野人先生"]),
