@@ -155,12 +155,18 @@ _SMS_TX_SIGNALS: tuple[str, ...] = (
     "退回",
     "还款",
     "取现",
+    "取款",
     "提现",
+    "支取",
     "存入",
     "结息",
     "报销",
     "赎回",
     "申购",
+    "购汇",
+    "结汇",
+    "换汇",
+    "转存",
 )
 
 _CARD_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -172,22 +178,36 @@ _BALANCE_RE = re.compile(
     r"(?:活期余额|可用余额|当前余额|账户余额|卡内余额|人民币余额|余额)[为是:：\s]*(?:人民币|RMB|CNY|￥|¥)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(?:元)?"
 )
 
+_TX_ACTION_GROUP = (
+    r"(?:消费|支出|扣款|扣费|快捷支付|支付|付款|刷卡|入账|收入|转入|转出|转账|汇入|汇出|"
+    r"工资|代发|退款|退货|冲正|退回|还款|取现|取款|提现|支取|存入|结息|报销|赎回|申购|购汇|结汇|换汇|转存)"
+)
+
+_TX_CURRENCY_GROUP = (
+    r"人民币|RMB|CNY|￥|¥|HK\$|HKD|港币|港元|USD|\$|美元|EUR|€|欧元|GBP|£|英镑|JPY|日元"
+)
+
 _TX_AMOUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # 1. Explicit action followed by currency prefix + amount (e.g. "入账工资，人民币88337.13" / "完成扣款人民币93.72")
+    # 1. Explicit action followed by currency prefix + amount
+    #    (e.g. "入账工资，人民币12345.67" / "完成扣款人民币93.72" / "柜台取款港币5000")
     re.compile(
-        r"(?:消费|支出|扣款|扣费|快捷支付|支付|付款|刷卡|入账|收入|转入|转出|转账|汇入|汇出|工资|代发|退款|退货|冲正|退回|还款|取现|提现|存入|结息|报销|赎回|申购)"
-        r"[^。；;\n]{0,24}?"
-        r"(?P<sign>[+\-])?\s*(?P<cur>人民币|RMB|CNY|￥|¥|USD|\$|HK\$|HKD|EUR|€|GBP|£|JPY|港币|美元)\s*(?P<num>\d[\d,]*(?:\.\d{1,2})?)(?![%％年月日时分天号位])"
+        _TX_ACTION_GROUP
+        + r"[^。；;\n]{0,28}?"
+        + r"(?P<sign>[+\-])?\s*(?P<cur>"
+        + _TX_CURRENCY_GROUP
+        + r")\s*(?P<num>\d[\d,]*(?:\.\d{1,2})?)(?![%％年月日时分天号位])"
     ),
-    # 2. Explicit action followed by amount + mandatory unit "元" (e.g. "快捷支付7056.75元" / "汇入10000.00元")
+    # 2. Explicit action followed by amount + mandatory unit "元" (e.g. "快捷支付100.00元" / "汇入10000.00元")
     re.compile(
-        r"(?:消费|支出|扣款|扣费|快捷支付|支付|付款|刷卡|入账|收入|转入|转出|转账|汇入|汇出|工资|代发|退款|退货|冲正|退回|还款|取现|提现|存入|结息|报销|赎回|申购)"
-        r"[^。；;\n]{0,24}?"
-        r"(?P<sign>[+\-])?\s*(?P<cur>)(?P<num>\d[\d,]*(?:\.\d{1,2})?)\s*元"
+        _TX_ACTION_GROUP
+        + r"[^。；;\n]{0,28}?"
+        + r"(?P<sign>[+\-])?\s*(?P<cur>)(?P<num>\d[\d,]*(?:\.\d{1,2})?)\s*元"
     ),
-    # 3. Standalone currency prefix + amount (e.g. "人民币68.00元")
+    # 3. Standalone currency prefix + amount (e.g. "人民币68.00元" / "HKD110.00")
     re.compile(
-        r"(?P<sign>[+\-])?\s*(?P<cur>人民币|RMB|CNY|￥|¥|USD|\$|HK\$|HKD|EUR|€|GBP|£|港币|美元)\s*(?P<num>\d[\d,]*(?:\.\d{1,2})?)(?![%％年月日时分天号位])"
+        r"(?P<sign>[+\-])?\s*(?P<cur>"
+        + _TX_CURRENCY_GROUP
+        + r")\s*(?P<num>\d[\d,]*(?:\.\d{1,2})?)(?![%％年月日时分天号位])"
     ),
 )
 
@@ -223,7 +243,11 @@ _CUR_MAP: dict[str, str] = {
     "£": "GBP",
     "JPY": "JPY",
     "港币": "HKD",
+    "港元": "HKD",
     "美元": "USD",
+    "欧元": "EUR",
+    "英镑": "GBP",
+    "日元": "JPY",
 }
 
 
@@ -427,22 +451,28 @@ def parse_bank_sms_text(
                 merchant = cand
                 break
 
-    # Detect transaction direction (refund > transfer/repayment > income > expense)
+    # Detect transaction direction (refund > transfer/repayment/wealth > income > expense)
     is_credit_card_repay_in = "信用卡" in text and "还款" in text and any(
         w in text for w in ("已入账", "入账", "到账", "还款成功")
     )
     is_credit_card_repay_out = "信用卡还款" in text or ("向" in text and "信用卡" in text and "还款" in text)
+    is_wealth_move = any(
+        w in core_body
+        for w in ("朝朝宝", "活钱+", "理财申购", "理财赎回", "基金申购", "基金赎回", "申购理财", "赎回理财", "银证转账", "定期转活期", "活期转定期")
+    )
+    is_cash_withdrawal = any(w in core_body for w in ("柜台取款", "ATM取款", "ATM取现", "网点取款", "取款", "取现"))
+    is_fx_exchange = any(w in core_body for w in ("购汇", "结汇", "外币兑换", "换汇"))
 
     if any(w in core_body for w in ("退款", "退货", "冲正", "已退回", "退回支付卡", "退回零钱")):
         raw_flow = "refund"
-    elif is_credit_card_repay_in or is_credit_card_repay_out:
+    elif is_credit_card_repay_in or is_credit_card_repay_out or is_wealth_move:
         raw_flow = "transfer"
     elif sign == "+" or any(
         w in core_body
         for w in ("工资", "代发", "入账", "收入", "转入", "汇入", "存入", "结息", "到账", "分红", "报销", "收到")
     ):
-        # Guard against "支出/消费/转出" taking precedence when phrase says "转出已到账"
-        if any(w in core_body for w in ("支出", "消费", "扣款", "扣费", "转出", "汇出", "取现", "付款", "快捷支付")):
+        # Guard against "支出/消费/转出/取款" taking precedence when phrase says "转出已到账"
+        if any(w in core_body for w in ("支出", "消费", "扣款", "扣费", "转出", "汇出", "取现", "取款", "支取", "付款", "快捷支付")):
             raw_flow = "expense"
         else:
             raw_flow = "income"
@@ -459,6 +489,12 @@ def parse_bank_sms_text(
             merchant = "工资代发"
         elif is_credit_card_repay_in or is_credit_card_repay_out:
             merchant = "信用卡还款"
+        elif is_wealth_move:
+            merchant = "理财申购/赎回"
+        elif is_cash_withdrawal:
+            merchant = f"{bank_name}柜台取款({currency})" if currency != "CNY" else f"{bank_name}取现"
+        elif is_fx_exchange:
+            merchant = f"{bank_name}外币换汇({currency})"
         elif any(w in body_without_bal for w in ("转出", "转账", "汇出")):
             merchant = "银行卡转出"
         elif any(w in body_without_bal for w in ("转入", "汇入")):

@@ -27,7 +27,7 @@ from .sms_bank import DEFAULT_MAC_SMS_DB, read_bank_sms_entries
 
 DEFAULT_LEDGER_RULES_PATH = Path("~/.config/wechat-cli/ledger_rules.json")
 DEDUP_WINDOW_SECONDS = 180
-SELF_TRANSFER_PAIR_WINDOW_SECONDS = 1800  # 30 minutes for cross-card same-amount self-transfer pairing
+SELF_TRANSFER_PAIR_WINDOW_SECONDS = 3600  # 60 minutes for cross-card/wallet same-amount self-transfer pairing
 REFUND_LOOKBACK_SECONDS = 30 * 86400  # 30 days lookback to pair refunds with original expenses
 
 # Built-in v2-final taxonomy (12 active expense + 2 system fallback; 6 formal income + fallback)
@@ -222,6 +222,10 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "康复",
             "医疗",
             "卫生院",
+            "社区卫生服务中心",
+            "卫生服务中心",
+            "疾控中心",
+            "体检中心",
             "疫苗",
             "口罩",
             "pharmacy",
@@ -342,13 +346,18 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         "旅行",
         (
             "迪士尼",
+            "disneyland",
             "环球影城",
+            "环球度假区",
             "乐园",
             "景区",
             "景点",
             "门票",
             "签证",
             "签注",
+            "出入境证件费",
+            "出入境",
+            "护照",
             "国际漫游",
             "境外漫游",
             "漫游",
@@ -418,6 +427,7 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "小说",
             "泡泡玛特",
             "POP MART",
+            "三月兽",
             "盲盒",
             "乐高",
             "LEGO",
@@ -577,6 +587,8 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "海乐生活",
             "笑联科技",
             "智慧笑联",
+            "清泉洗衣",
+            "云裳物联",
             "U净",
             "企鹅洗衣",
             "海尔洗衣",
@@ -600,6 +612,7 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "UNIQLO",
             "ZARA",
             "H&M",
+            "GAP",
             "耐克",
             "NIKE",
             "阿迪达斯",
@@ -669,10 +682,25 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "新派(上海)餐饮",
             "新派餐饮",
             "西贝",
+            "西塔老太太",
+            "云海肴",
+            "嘉和一品",
+            "南城香",
+            "喜家德",
+            "宏状元",
+            "老诚一锅",
+            "方砖厂",
+            "肉串汪",
+            "醉面",
+            "煮叶",
+            "Blueglass",
+            "Lady M",
             "萨莉亚",
             "吉野家",
             "和府捞面",
             "遇见小面",
+            "重庆小面",
+            "炸酱面",
             "面馆",
             "拉面",
             "米线",
@@ -735,6 +763,9 @@ _EXPENSE_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "便利蜂",
             "好特卖",
             "盒马",
+            "多点",
+            "DMALL",
+            "华润超级市场",
             "小象超市",
             "叮咚买菜",
             "美团买菜",
@@ -963,9 +994,9 @@ _AUTO_TAG_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("钟点房", ("钟点房",)),
     ("民宿", ("民宿", "爱彼迎", "airbnb", "途家")),
     # 旅行
-    ("迪士尼", ("迪士尼",)),
-    ("环球影城", ("环球影城",)),
-    ("签证", ("签证", "签注")),
+    ("迪士尼", ("迪士尼", "disneyland")),
+    ("环球影城", ("环球影城", "环球度假区")),
+    ("签证", ("签证", "签注", "出入境证件费")),
     ("漫游", ("国际漫游", "境外漫游", "漫游")),
     ("港币", ("港币",)),
     # 休闲
@@ -1014,7 +1045,7 @@ _AUTO_TAG_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # 服饰
     ("优衣库", ("优衣库", "uniqlo")),
     # 日用
-    ("洗衣服", ("洗衣服", "洗衣", "海乐生活", "笑联科技", "智慧笑联", "u净", "企鹅洗衣", "海尔洗衣", "干洗")),
+    ("洗衣服", ("洗衣服", "洗衣", "海乐生活", "笑联科技", "智慧笑联", "清泉洗衣", "云裳物联", "u净", "企鹅洗衣", "海尔洗衣", "干洗")),
     ("洗鞋", ("洗鞋",)),
     ("理发", ("理发", "美发", "剪发")),
     ("快递", ("顺丰", "菜鸟", "快递", "丰巢")),
@@ -2057,8 +2088,12 @@ def _looks_like_external_consumption(entry: dict[str, Any]) -> bool:
 
 
 def _looks_like_transfer_or_bank_move(entry: dict[str, Any]) -> bool:
-    """Return True if a bank/SMS entry could be a cross-card self-transfer or credit card repayment."""
-    if entry.get("source") not in ("bank_biz", "mac_sms"):
+    """Return True if an entry could be a cross-card/wallet self-transfer or credit card repayment."""
+    src = entry.get("source")
+    if src == "wechat_pay":
+        blob = f"{entry.get('title', '')} {entry.get('merchant', '')} {entry.get('description', '')}"
+        return any(w in blob for w in ("零钱提现", "零钱充值", "提现到银行卡", "充值到零钱", "零钱通", "信用卡还款"))
+    if src not in ("bank_biz", "mac_sms"):
         return False
     if _looks_like_external_consumption(entry):
         return False
@@ -2068,7 +2103,29 @@ def _looks_like_transfer_or_bank_move(entry: dict[str, Any]) -> bool:
         and "还款" not in blob
     ):
         return False
-    return any(w in blob for w in ("转账", "转出", "转入", "汇出", "汇入", "网银", "跨行", "行内", "还款", "入账", "支出", "支取", "存入", "动账"))
+    return any(
+        w in blob
+        for w in (
+            "转账",
+            "转出",
+            "转入",
+            "汇出",
+            "汇入",
+            "网银",
+            "跨行",
+            "行内",
+            "还款",
+            "入账",
+            "支出",
+            "支取",
+            "存入",
+            "提现",
+            "充值",
+            "赎回",
+            "申购",
+            "动账",
+        )
+    )
 
 
 def pair_cross_card_self_transfers(
@@ -2166,6 +2223,31 @@ def _normalize_merchant_key(name: str) -> str:
     return cleaned
 
 
+_MERCHANT_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    # Campus / shared laundry platforms often bill under an operator entity and refund under a brand name
+    ("笑联科技", "智慧笑联", "清泉洗衣", "云裳物联", "海乐生活", "u净", "企鹅洗衣", "海尔洗衣", "洗衣"),
+    # Hotel groups where refund uses property name while charge uses group name
+    ("华住", "海友", "汉庭", "全季", "桔子", "你好酒店", "星程"),
+    ("携程", "去哪儿"),
+)
+
+
+def _merchants_alias_related(e1: dict[str, Any], e2: dict[str, Any]) -> bool:
+    b1 = f"{e1.get('merchant', '')} {e1.get('description', '')}".lower()
+    b2 = f"{e2.get('merchant', '')} {e2.get('description', '')}".lower()
+    for grp in _MERCHANT_ALIAS_GROUPS:
+        if any(k in b1 for k in grp) and any(k in b2 for k in grp):
+            return True
+    return False
+
+
+def _is_p2p_return_refund(ref: dict[str, Any]) -> bool:
+    """Return True for WeChat P2P transfer/red-packet return notices whose original send is not in gh_3dfda90e39d6."""
+    title = str(ref.get("title") or "")
+    merchant = str(ref.get("merchant") or "")
+    return any(k in f"{title} {merchant}" for k in ("转账退款到账通知", "红包退款到账通知"))
+
+
 def _merchants_similar(m1: str, m2: str) -> bool:
     k1 = _normalize_merchant_key(m1)
     k2 = _normalize_merchant_key(m2)
@@ -2188,7 +2270,8 @@ def pair_refunds_to_expenses(
       - ``refund_status``: ``"none"``, ``"partial_refund"``, or ``"full_refund"``
       - ``paired_refund_ids``
 
-    Mutates each refund entry in place with ``paired_expense_id`` (or ``None`` if unmatched).
+    Mutates each refund entry in place with ``paired_expense_id`` (or ``None`` if unmatched)
+    and ``refund_origin`` (``"p2p_return"`` vs ``"merchant"``).
     Returns ``(refunded_pairs, unmatched_refunds)``.
     """
     for e in entries:
@@ -2201,6 +2284,7 @@ def pair_refunds_to_expenses(
             e["paired_refund_ids"] = []
         elif e["flow_type"] == "refund":
             e["paired_expense_id"] = None
+            e["refund_origin"] = "p2p_return" if _is_p2p_return_refund(e) else "merchant"
 
     # Process refunds oldest-first so multi-part refunds match deterministically
     refund_indices = sorted(
@@ -2233,6 +2317,7 @@ def pair_refunds_to_expenses(
                 continue
 
             same_merchant = _merchants_similar(exp["merchant"], ref["merchant"])
+            alias_merchant = not same_merchant and _merchants_alias_related(exp, ref)
             same_card = bool(
                 exp.get("card_last4") and ref.get("card_last4") and exp["card_last4"] == ref["card_last4"]
             )
@@ -2240,18 +2325,22 @@ def pair_refunds_to_expenses(
 
             # Tier 0: same merchant + exact full amount
             # Tier 1: same merchant + partial refund (remaining > ref_cents)
-            # Tier 2: bank/SMS refund without granular merchant, but same card/channel + exact amount within 14d
+            # Tier 2: known alias group (e.g. campus laundry operator <-> brand, hotel group <-> property)
+            #         + exact amount within 7d
+            # Tier 3: bank/SMS refund without granular merchant, but same card/channel + exact amount within 14d
             if same_merchant and exact_amt:
                 tier = 0
             elif same_merchant:
                 tier = 1
+            elif alias_merchant and exact_amt and delta <= 7 * 86400:
+                tier = 2
             elif (
                 exact_amt
                 and delta <= 14 * 86400
                 and (same_card or exp["channel"] == ref["channel"])
                 and (ref["source"] in ("bank_biz", "mac_sms") or exp["source"] in ("bank_biz", "mac_sms"))
             ):
-                tier = 2
+                tier = 3
             else:
                 continue
 
@@ -2292,6 +2381,7 @@ def pair_refunds_to_expenses(
                     "merchant": ref["merchant"],
                     "amount": ref["amount"],
                     "currency": ref["currency"],
+                    "refund_origin": ref.get("refund_origin", "merchant"),
                     "time": format_timestamp(ref["timestamp"]),
                     "timestamp": ref["timestamp"],
                 }
@@ -2335,6 +2425,8 @@ def _finalize_entry(raw: dict[str, Any]) -> dict[str, Any]:
         entry["paired_refund_ids"] = list(raw["paired_refund_ids"])
     if raw.get("paired_expense_id"):
         entry["paired_expense_id"] = raw["paired_expense_id"]
+    if raw.get("refund_origin"):
+        entry["refund_origin"] = raw["refund_origin"]
     if raw.get("transfer_pair_id"):
         entry["transfer_pair_id"] = raw["transfer_pair_id"]
         entry["transfer_leg"] = raw.get("transfer_leg", "")
@@ -2684,7 +2776,10 @@ def query_ledger_summary(
             if cur == "CNY":
                 refund_total += amt
                 if not e.get("paired_expense_id"):
-                    unmatched_refund_total += amt
+                    # P2P transfer/red-packet return notices have no original expense row in gh_3dfda90e39d6;
+                    # do not subtract them from merchant consumption totals.
+                    if e.get("refund_origin") != "p2p_return":
+                        unmatched_refund_total += amt
         elif ft == "income":
             counts["income"] += 1
             cur_bucket["income"] += amt

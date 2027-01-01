@@ -851,11 +851,14 @@ def parse_template_card_from_xml(root: ET.Element) -> dict[str, Any]:
 _PAY_AMOUNT_LABELS: tuple[str, ...] = (
     "付款金额",
     "支付金额",
+    "实付金额",
+    "微信支付",
     "退款金额",
     "收款金额",
     "扣费金额",
     "扣款金额",
     "续费金额",
+    "订单金额",
     "金额",
 )
 
@@ -895,11 +898,17 @@ def parse_pay_record(
 
     amount, currency = extract_amount(topline_val)
     if amount is None:
+        fallback_zero: tuple[float, str] | None = None
         for amt_key in _PAY_AMOUNT_LABELS:
             if amt_key in fields:
-                amount, currency = extract_amount(fields[amt_key])
-                if amount is not None:
+                cand_amt, cand_cur = extract_amount(fields[amt_key])
+                if cand_amt is not None and cand_amt > 0:
+                    amount, currency = cand_amt, cand_cur
                     break
+                if cand_amt == 0 and fallback_zero is None:
+                    fallback_zero = (cand_amt, cand_cur)
+        if amount is None and fallback_zero is not None:
+            amount, currency = fallback_zero
 
     merchant = ""
     for m_key in ("商户名称", "收款方", "付款方", "收款机构", "交易对方", "商品详情", "缴费单位"):

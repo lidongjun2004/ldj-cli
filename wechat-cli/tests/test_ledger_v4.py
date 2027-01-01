@@ -675,3 +675,142 @@ def test_icbc_account_type_last4_and_auto_deduct_channel() -> None:
     assert norm["channel"] == "wechat_bank_card"
     assert norm["bank_name"] == "工商银行"
     assert norm["card_last4"] == "1234"
+
+def test_sms_foreign_cash_withdrawal_and_wealth_transfer_templates() -> None:
+    """Verify foreign-currency counter withdrawal & wealth申赎 SMS parsing (synthetic fixtures)."""
+    from wechat_cli.sms_bank import parse_bank_sms_text
+
+    ts = 1789457580
+    # 1. Foreign-currency counter cash withdrawal without trailing "元"
+    fx_wd = parse_bank_sms_text(
+        "【招商银行】您账户1122于09月15日15:33柜台取款港币5000。本机构吸收的本外币存款依照《存款保险条例》受到保护。",
+        "95555",
+        ts,
+        201,
+    )
+    assert fx_wd is not None
+    assert fx_wd["raw_flow"] == "expense"
+    assert fx_wd["currency"] == "HKD"
+    assert fx_wd["amount"] == 5000.0
+    assert fx_wd["card_last4"] == "1122"
+    assert "HKD" in fx_wd["merchant"]
+
+    # 2. Wealth management申购/赎回 (朝朝宝) classified as transfer, not expense/income
+    wealth_buy = parse_bank_sms_text(
+        "【招商银行】您账户1122于09月16日10:00朝朝宝申购人民币10000.00元，活期余额人民币2500.00元。",
+        "95555",
+        ts + 3600,
+        202,
+    )
+    assert wealth_buy is not None
+    assert wealth_buy["raw_flow"] == "transfer"
+    assert wealth_buy["amount"] == 10000.0
+    assert wealth_buy["balance_after"] == 2500.0
+
+    # 3. FX exchange (购汇)
+    fx_buy = parse_bank_sms_text(
+        "【招商银行】您账户1122于09月16日11:00购汇USD200.00，活期余额人民币1050.00元。",
+        "95555",
+        ts + 7200,
+        203,
+    )
+    assert fx_buy is not None
+    assert fx_buy["raw_flow"] == "expense"
+    assert fx_buy["currency"] == "USD"
+    assert fx_buy["amount"] == 200.0
+
+
+def test_medical_voucher_amount_extraction_from_wechat_pay_field() -> None:
+    """就医支付凭证 stores self-paid amount in fields['微信支付'] / fields['订单金额'], not topline."""
+    from wechat_cli.ledger import classify_ledger_entry, load_ledger_rules, normalize_pay_record
+    from wechat_cli.parsers import parse_pay_record
+
+    med_xml = """<msg><appmsg><title>就医支付凭证</title><mmreader>
+      <template_header><title>就医支付凭证</title></template_header>
+      <template_detail><line_content>
+        <lines>
+          <line><key><word>订单金额</word></key><value><word>38.50元</word></value></line>
+          <line><key><word>微信支付</word></key><value><word>38.50元</word></value></line>
+          <line><key><word>医保个账扣款</word></key><value><word>0.00元</word></value></line>
+          <line><key><word>商品详情</word></key><value><word>示例大药房-药店支付</word></value></line>
+        </lines>
+      </line_content></template_detail>
+    </mmreader></appmsg></msg>"""
+    rec = parse_pay_record(med_xml, create_time=1780000000, local_id=88, server_id=10088)
+    assert rec is not None
+    assert rec["amount"] == 38.5
+    norm = normalize_pay_record(rec)
+    assert norm is not None
+    assert norm["raw_flow"] == "expense"
+    rules = load_ledger_rules(Path("/nonexistent/synthetic_rules.json"))
+    classified = classify_ledger_entry(norm, rules)
+    assert classified is not None
+    assert classified[0] == "expense"
+    assert classified[1] == "医疗"
+
+
+def test_laundry_alias_refund_pairing_and_p2p_return_isolation() -> None:
+    """Operator-to-brand laundry refunds pair cleanly; P2P transfer return notices do not distort merchant net."""
+    from wechat_cli.ledger import pair_refunds_to_expenses
+
+    base_ts = 1790000000
+    entries = [
+        {
+            "source": "wechat_pay",
+            "source_id": "pay:1",
+            "timestamp": base_ts,
+            "flow_type": "expense",
+            "category": "日用",
+            "amount": 5.0,
+            "amount_cents": 500,
+            "currency": "CNY",
+            "merchant": "示例笑联科技有限公司",
+            "description": "",
+            "title": "微信支付凭证",
+            "channel": "wechat_bank_card",
+            "card_last4": "1122",
+        },
+        {
+            "source": "wechat_pay",
+            "source_id": "pay:2",
+            "timestamp": base_ts + 300,
+            "flow_type": "refund",
+            "category": "消费退款",
+            "amount": 5.0,
+            "amount_cents": 500,
+            "currency": "CNY",
+            "merchant": "清泉洗衣",
+            "description": "校园滚筒洗衣",
+            "title": "退款到账通知",
+            "channel": "wechat_bank_card",
+            "card_last4": "1122",
+        },
+        {
+            "source": "wechat_pay",
+            "source_id": "pay:3",
+            "timestamp": base_ts + 600,
+            "flow_type": "refund",
+            "category": "消费退款",
+            "amount": 2000.0,
+            "amount_cents": 200000,
+            "currency": "CNY",
+            "merchant": "转账退款到账通知",
+            "description": "退款资金已到账",
+            "title": "转账退款到账通知",
+            "channel": "wechat_bank_card",
+            "card_last4": "1122",
+        },
+    ]
+
+    pairs, unmatched = pair_refunds_to_expenses(entries)
+    assert len(pairs) == 1
+    assert pairs[0]["expense_id"] == "pay:1"
+    assert pairs[0]["refund_id"] == "pay:2"
+    assert entries[0]["effective_amount"] == 0.0
+    assert entries[0]["refund_status"] == "full_refund"
+
+    assert len(unmatched) == 1
+    assert unmatched[0]["refund_id"] == "pay:3"
+    assert unmatched[0]["refund_origin"] == "p2p_return"
+    assert entries[2]["refund_origin"] == "p2p_return"
+
